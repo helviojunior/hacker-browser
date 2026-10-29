@@ -74,9 +74,29 @@ objetos conhecidos.
 3. **Collector** (renderer): acumula e manda em lote; aplica a **allowlist** e o
    **toggle**.
 
-> **Working dir:** o CWD do browser process. Num `.app` empacotado o CWD é `/`,
-> então o caminho final será configurável (flag `--hacker-js-hook-db=<path>` e,
-> por padrão, `<user-data-dir>/hacker-js-hook.sqlite`). A decidir no estágio 1.
+## Estágio 1b — página no Settings (gerenciar URLs monitoradas)
+
+A allowlist é configurada por uma **página no `chrome://settings`** (não só por
+flag), persistida numa **pref** e empurrada aos renderers/workers.
+
+- **Pref:** `hacker_browser.js_hook.monitored_urls` (lista de padrões, ex.
+  `*.alvo.com/*`) + `hacker_browser.js_hook.enabled` (toggle global).
+- **UI:** uma subpágina própria em **`chrome://settings/hook`** (WebUI
+  Polymer/TS): campo para adicionar padrão de URL, lista com remover, e um
+  switch de liga/desliga. Precisa de: um `settings-hook-page` em
+  `chrome/browser/resources/settings/hook_page/`, a rota `HOOK` em
+  `router.ts`/`routes`, entrada no menu lateral (`settings_menu`), strings
+  (`settings_strings.grdp`) e um handler (`HookHandler`) que lê/escreve a pref.
+- **Propagação:** ao mudar a pref, o browser envia a allowlist atual a cada
+  contexto (direção browser→renderer do `JsHookRecorder`, ou leitura na criação
+  do contexto). O renderer só instrumenta se o host casar — senão o prólogo do
+  V8 é no-op barato.
+- A flag `--hacker-js-hook-allow="*.a.com,b.com"` continua como override/CI.
+
+> **Local do DB (decidido):** no **macOS**, o padrão é o **home do usuário**
+> (`base::DIR_HOME` → `~/hacker-js-hook.sqlite`) — num `.app` o CWD é `/`, então
+> "working dir" não serve. A flag `--hacker-js-hook-db=<path>` sobrescreve.
+> (Outros SOs: idem home do usuário por padrão.)
 
 ## Estágio 2 — instrumentação do V8 (o grande)
 
@@ -119,6 +139,10 @@ structured-clone raso + nome da classe. Ciclos: marcados (`{"__t":"ref"}`).
 | `v8/src/runtime/runtime-*.{cc,h}` + `runtime.h` | `Runtime_HackerBrowserTrace` |
 | `*/BUILD.gn` (v8, components) | `deps` do módulo |
 | registro do binding Mojo (renderer + cada worker) | expor `JsHookRecorder` |
+| `chrome/browser/resources/settings/hook_page/*` | **novos** (UI de `chrome://settings/hook`) |
+| `settings` route/menu/strings | rota `HOOK`, item no menu, strings |
+| `chrome/browser/ui/webui/settings/hook_handler.*` | **novo** handler (lê/escreve a pref) |
+| registro de prefs | `hacker_browser.js_hook.{monitored_urls,enabled}` |
 
 ## Riscos / abertos
 

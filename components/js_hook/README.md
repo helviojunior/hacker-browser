@@ -24,11 +24,19 @@ components/js_hook/
 │   ├── js_hook_collector.*    # acumula, aplica allowlist/toggle, manda em lote
 │   └── js_hook_encoder.*      # #6: encode de objetos conhecidos
 ├── common/
-│   └── js_hook_switches.*     # --hacker-js-hook-db, --hacker-js-hook-allow, toggle
+│   ├── js_hook_switches.*     # --hacker-js-hook-db, --hacker-js-hook-allow
+│   └── js_hook_prefs.*        # hacker_browser.js_hook.{monitored_urls,enabled}
+├── settings/                  # UI de chrome://settings/hook (overlay p/ resources)
+│   ├── hook_page.ts / .html.ts / .css
+│   └── hook_handler.*         # browser-side (lê/escreve a pref)
 └── v8/                        # fragmentos aplicados no V8 (estágio 2)
     ├── bytecode_generator.inc # prólogo/epílogo por FunctionLiteral
     └── runtime_trace.inc      # Runtime_HackerBrowserTrace
 ```
+
+> O DB fica em `~/hacker-js-hook.sqlite` (home do usuário) por padrão no macOS;
+> `--hacker-js-hook-db` sobrescreve. As URLs monitoradas são geridas em
+> **`chrome://settings/hook`** (pref), com `--hacker-js-hook-allow` como override.
 
 ## Estágios
 
