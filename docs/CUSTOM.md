@@ -49,6 +49,7 @@ o script edita o fonte lendo os insumos da raiz, e **falha ruidosamente** se um
 | 0004 | TLS | Aceitar QUALQUER certificado (ignora erros de cert e de cadeia) | — | `chrome/app/chrome_main_delegate.cc`, `chrome/browser/ui/startup/bad_flags_prompt.cc` | **Planejada** — implementar na árvore real |
 | 0005 | TLS | Não validar HSTS (sem upgrade forçado; erros SSL não-fatais) | — | `net/http/transport_security_state.cc` | **Planejada** — implementar na árvore real |
 | 0006 | UI | Remover das configurações as opções de certificado digital e TLS | — | `chrome/browser/resources/settings/privacy_page/security_page.*`, entrada "Gerenciar certificados" | **Planejada** — implementar na árvore real |
+| 0007 | Ícones | Ícones do app/.exe/janela/Sobre gerados da `logo.png` | `assets/logo/logo.png` | `chrome/app/theme/{chromium,default_100_percent,default_200_percent}/…` | `packaging/icons.py` (20 arquivos) |
 
 <!--
 Modelo de linha:
@@ -135,6 +136,27 @@ Como estas são edições de código C++/WebUI (não derivadas de arquivos de in
 da raiz), serão aplicadas por funções próprias em `packaging/customize.py` com
 âncoras verificadas — ou, se a edição for muito posicional, como patch em
 `docs/patches/`. Decidimos item a item ao ver a árvore real.
+
+### 0007 — Ícones a partir da logo
+
+Fonte única: **`assets/logo/logo.png`** (full-bleed, ideal ~1024×1024+ quadrada,
+fundo transparente). [`../packaging/icons.py`](../packaging/icons.py) regenera e
+sobrescreve, a cada build/`make customize`, **20 arquivos** do tema:
+
+- **macOS** `chromium/mac/app.icns` (ícone do `.app`/Dock).
+- **Windows** `chromium/win/chromium.ico` (ícone do `chrome.exe`).
+- **product_logo** PNG em `chromium/`, `chromium/linux/`,
+  `default_100_percent/chromium/{,linux/}` e `default_200_percent/chromium/`
+  (ícone de janela no Linux, logo do "Sobre", etc.), nos tamanhos que o Chromium
+  espera — os `200_percent` com o dobro de pixels (exigência do grit).
+- `product_logo_22_mono.png` (silhueta branca p/ contexto monocromático).
+
+Trocar a `logo.png` e rodar `make customize` (ou qualquer build) replica em
+todos. **Não** cobertos (ficam com o padrão do Chromium): o wordmark de texto
+`product_logo_name_*.png`, o `product_logo_32.xpm`, o throbber
+`product_logo_animation.svg` e o ícone novo do macOS 26
+(`mac/Assets.xcassets` · `AppIcon.icon` · `Assets.car` — o `app.icns` cobre a
+maioria dos casos; se num macOS recente o ícone do Dock não trocar, é aqui).
 
 Para cada item do índice, abra uma subseção abaixo explicando **o quê**, **por
 quê** e **como reaplicar**. Exemplo do formato a seguir:

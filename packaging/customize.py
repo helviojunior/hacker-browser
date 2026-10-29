@@ -90,11 +90,18 @@ def customize_about(about: str) -> int:
     padrão do Chromium (que coincidem com o ABOUT). O único acréscimo é a(s)
     linha(s) de customização.
     """
-    notes = [_md_to_text(ln.strip()) for ln in about.splitlines()
-             if ln.strip().lower().startswith('customized by')]
-    if not notes:
+    lines = [ln.strip() for ln in about.splitlines() if ln.strip()]
+    # Titular do copyright do ABOUT: "Copyright <ano> <TITULAR>. All rights reserved."
+    holder = None
+    for ln in lines:
+        m = re.match(r'copyright\s+\S+\s+(.+?)\.\s*all rights reserved', ln, re.I)
+        if m:
+            holder = m.group(1).strip()
+            break
+    note = ' '.join(_md_to_text(ln) for ln in lines
+                    if ln.lower().startswith('customized by'))
+    if not holder and not note:
         return 0
-    note = ' '.join(notes)
     if not STRINGS_GRD.is_file():
         raise CustomizeError(f'não encontrado: {STRINGS_GRD}')
     text = STRINGS_GRD.read_text(encoding='utf-8')
@@ -107,11 +114,16 @@ def customize_about(about: str) -> int:
         raise CustomizeError(
             f'{STRINGS_GRD}: IDS_ABOUT_VERSION_COPYRIGHT não encontrada (âncora mudou?)')
     body = m.group(2)
-    if note in body:
-        return 0                                  # já aplicado (idempotente)
-    # Insere a nota antes do fecho, preservando a indentação da última linha.
-    stripped = body.rstrip()
-    new_body = f'{stripped} {note}\n      '
+    new_body = body
+    if holder:   # troca o titular após o ano (mantém o placeholder de ano dinâmico)
+        new_body = re.sub(
+            r'(</ph>)[^.]*?(\.\s*All [Rr]ights [Rr]eserved)',
+            lambda mm: f'{mm.group(1)} {holder}{mm.group(2)}',
+            new_body, count=1, flags=re.DOTALL)
+    if note and note not in new_body:   # acrescenta a(s) linha(s) "Customized by"
+        new_body = new_body.rstrip() + f' {note}\n      '
+    if new_body == body:
+        return 0                                  # idempotente
     text = text[:m.start(2)] + new_body + text[m.end(2):]
     STRINGS_GRD.write_text(text, encoding='utf-8')
     return 1
@@ -172,6 +184,20 @@ def customize_user_agent(template: str, suffix: str) -> int:
     return 1
 
 
+# -- #0007: ícones do navegador (a partir de assets/logo/logo.png) ----------
+
+def customize_icons() -> int:
+    """Regenera os ícones do tema a partir de assets/logo/logo.png (Pillow).
+    Pula com aviso se o Pillow não estiver disponível (não quebra o branding)."""
+    try:
+        import icons  # packaging/icons.py
+    except ImportError as e:
+        print(f'    ícones: Pillow ausente ({e}) — pulando (pip install Pillow)',
+              file=sys.stderr)
+        return 0
+    return icons.generate()
+
+
 def main() -> int:
     if os.environ.get('SKIP_CUSTOMIZE'):
         print('==> SKIP_CUSTOMIZE: customizações puladas')
@@ -196,7 +222,8 @@ def main() -> int:
     n_brand = customize_branding(brand, bundle_id)
     n_about = customize_about(about)
     n_ua = customize_user_agent(ua, ua_suffix)
-    print(f'==> OK — branding:{n_brand} about:{n_about} user-agent:{n_ua}')
+    n_icons = customize_icons()
+    print(f'==> OK — branding:{n_brand} about:{n_about} user-agent:{n_ua} ícones:{n_icons}')
     return 0
 
 
