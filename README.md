@@ -13,7 +13,8 @@ navegador.
 ├── VERSION               # versão do produto (nome dos artefatos)
 ├── src/                  # checkout do Chromium (NÃO versionado; `make bootstrap`)
 ├── dist/                 # instaladores gerados (.dmg / .tar.gz / .zip)
-├── assets/logo/          # logo.png opcional (usado na arte do .dmg)
+├── assets/logo/          # logo.png → ícones do app/.exe/janela/Sobre + arte do .dmg
+├── assets/images/        # background_image.png → fundo da New Tab Page
 ├── docs/
 │   └── CUSTOM.md         # registro de TODAS as customizações do navegador
 └── packaging/
@@ -72,9 +73,16 @@ Em especial:
 
 ```sh
 make bootstrap     # depot_tools + `fetch chromium` → popula ./src (dezenas de GB)
-make all           # compila o que ESTE host suporta, em ./dist
+make local         # compila SÓ este SO/arquitetura, em ./dist (mais rápido p/ testar)
+make all           # compila o que ESTE host suporta (ex.: macOS x64 + arm64)
 make help          # lista todos os alvos
 ```
+
+> ⏱️ A **primeira** compilação do Chromium leva **horas** (é o navegador
+> inteiro) e usa ~100 GB. As seguintes são incrementais — o `siso` reaproveita o
+> que já compilou. Se o build parar por falta de um componente do Xcode (ex.:
+> *Metal Toolchain*), resolva pelos **Pré-requisitos** acima e rode `make local`
+> de novo: ele **retoma de onde parou**, não recompila tudo.
 
 ## Plataformas e arquiteturas
 
