@@ -51,6 +51,13 @@ HIDE_UI_IDS = ['manageCertificatesLinkRow', 'secureConnectionsSection', 'httpsOn
 UI_MB = '/* >>> HACKER_BROWSER_HIDE_TLS_UI (docs/CUSTOM.md #0006) */'
 UI_ME = '/* <<< HACKER_BROWSER_HIDE_TLS_UI */'
 
+# #0008 — New Tab Page customizada
+NTP_UI = SRC / 'chrome' / 'browser' / 'ui' / 'webui' / 'new_tab_page' / 'new_tab_page_ui.cc'
+BG_IMAGE = ROOT / 'assets' / 'images' / 'background_image.png'
+NEWTAB_TEMPLATE = ROOT / 'packaging' / 'newtab' / 'newtab.template.html'
+NTP_MB = '// >>> HACKER_BROWSER_NTP (docs/CUSTOM.md #0008)'
+NTP_ME = '// <<< HACKER_BROWSER_NTP'
+
 
 class CustomizeError(RuntimeError):
     pass
@@ -207,14 +214,18 @@ def _ua_block(template: str, suffix: str) -> str:
             f'  {UA_MARK_END}\n')
 
 
-def _ensure_version_info_include(text: str) -> str:
-    inc = '#include "components/version_info/version_info.h"'
+def _ensure_include(text: str, inc: str, where) -> str:
+    """Garante que a linha de #include `inc` exista (adiciona após o 1º #include)."""
     if inc in text:
         return text
     m = re.search(r'^#include [<"].*[>"]\s*$', text, re.MULTILINE)
     if not m:
-        raise CustomizeError(f'{UA_CC}: nenhum #include para ancorar o do version_info')
+        raise CustomizeError(f'{where}: nenhum #include para ancorar {inc}')
     return text[:m.end()] + '\n' + inc + text[m.end():]
+
+
+def _ensure_version_info_include(text: str) -> str:
+    return _ensure_include(text, '#include "components/version_info/version_info.h"', UA_CC)
 
 
 def customize_user_agent(template: str, suffix: str) -> int:
@@ -317,6 +328,91 @@ def customize_hide_tls_ui() -> int:
     return 0
 
 
+# -- #0008: New Tab Page customizada ----------------------------------------
+
+def _newtab_html(brand: str, version: str) -> str | None:
+    """HTML final da NTP (template + imagem de fundo embutida). None se faltar
+    a imagem/template, ou se o Pillow não estiver disponível."""
+    if not (BG_IMAGE.is_file() and NEWTAB_TEMPLATE.is_file()):
+        return None
+    try:
+        import base64
+        import io
+        from PIL import Image
+    except ImportError as e:
+        print(f'    NTP: Pillow ausente ({e}) — pulando', file=sys.stderr)
+        return None
+    img = Image.open(BG_IMAGE).convert('RGB')
+    maxw = 1920
+    if img.width > maxw:
+        img = img.resize((maxw, round(img.height * maxw / img.width)), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, format='JPEG', quality=82, optimize=True)
+    bg = 'data:image/jpeg;base64,' + base64.b64encode(buf.getvalue()).decode('ascii')
+
+    words = brand.split()
+    brand_html = (f'{" ".join(words[:-1])} <span class="accent">{words[-1]}</span>'
+                  if len(words) > 1 else f'<span class="accent">{brand}</span>')
+    html = NEWTAB_TEMPLATE.read_text(encoding='utf-8')
+    for k, v in (('{{BG}}', bg), ('{{BRAND_HTML}}', brand_html),
+                 ('{{BRAND}}', brand), ('{{VERSION}}', version)):
+        html = html.replace(k, v)
+    return html
+
+
+# Bloco C++ injetado na data source da NTP (__HTML__ é trocado pelo HTML final).
+_NTP_BLOCK = '''  // >>> HACKER_BROWSER_NTP (docs/CUSTOM.md #0008) — New Tab Page customizada
+  // Serve o HTML gerado de assets/images/background_image.png no lugar da NTP
+  // padrão, e relaxa o CSP (imagem data:, estilos inline, form de busca).
+  // Gerado por packaging/customize.py.
+  source->OverrideContentSecurityPolicy(
+      network::mojom::CSPDirectiveName::ImgSrc, "img-src data: 'self';");
+  source->OverrideContentSecurityPolicy(
+      network::mojom::CSPDirectiveName::StyleSrc, "style-src 'unsafe-inline' 'self';");
+  source->OverrideContentSecurityPolicy(
+      network::mojom::CSPDirectiveName::FormAction, "form-action https: 'self';");
+  source->SetRequestFilter(
+      base::BindRepeating([](const std::string& path) {
+        return path.empty() || path == "new_tab_page.html";
+      }),
+      base::BindRepeating([](const std::string& path,
+                             content::WebUIDataSource::GotDataCallback callback) {
+        static constexpr char kHackerBrowserNtpHtml[] = R"HBNTP(__HTML__)HBNTP";
+        std::move(callback).Run(base::MakeRefCounted<base::RefCountedString>(
+            std::string(kHackerBrowserNtpHtml, sizeof(kHackerBrowserNtpHtml) - 1)));
+      }));
+  // <<< HACKER_BROWSER_NTP
+'''
+
+
+def customize_newtab(brand: str, version: str) -> int:
+    html = _newtab_html(brand, version)
+    if html is None:
+        return 0                                  # sem assets: pula
+    if 'HBNTP' in html or ')HBNTP"' in html:
+        raise CustomizeError('NTP: HTML contém o delimitador do raw-string (HBNTP)')
+    # Prévia para abrir no navegador durante o desenvolvimento.
+    try:
+        prev = ROOT / '.cache' / 'newtab.html'
+        prev.parent.mkdir(parents=True, exist_ok=True)
+        prev.write_text(html, encoding='utf-8')
+    except OSError:
+        pass
+    if not NTP_UI.is_file():
+        raise CustomizeError(f'não encontrado: {NTP_UI}')
+    orig = NTP_UI.read_text(encoding='utf-8')
+    text = _ensure_include(orig, '#include "base/memory/ref_counted_memory.h"', NTP_UI)
+    text = _ensure_include(text, '#include "base/functional/bind.h"', NTP_UI)
+    block = _NTP_BLOCK.replace('__HTML__', html)
+    text = _inject_after_sig(
+        text, r'IDR_NEW_TAB_PAGE_NEW_TAB_PAGE_HTML\s*\);',
+        block, NTP_MB, NTP_ME, NTP_UI)
+    if text != orig:
+        NTP_UI.write_text(text, encoding='utf-8')
+        return 1
+    return 0
+
+
 # -- #0007: ícones do navegador (a partir de assets/logo/logo.png) ----------
 
 def customize_icons() -> int:
@@ -358,9 +454,10 @@ def main() -> int:
     n_cert = customize_ignore_cert_errors()
     n_hsts = customize_disable_hsts()
     n_ui = customize_hide_tls_ui()
+    n_newtab = customize_newtab(brand, version)
     n_icons = customize_icons()
     print(f'==> OK — branding:{n_brand} about:{n_about} user-agent:{n_ua} '
-          f'cert:{n_cert} hsts:{n_hsts} ui-tls:{n_ui} ícones:{n_icons}')
+          f'cert:{n_cert} hsts:{n_hsts} ui-tls:{n_ui} newtab:{n_newtab} ícones:{n_icons}')
     return 0
 
 

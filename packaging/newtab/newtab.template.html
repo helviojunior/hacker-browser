@@ -1,0 +1,54 @@
+<!doctype html>
+<!--
+  Template da New Tab Page do Hacker Browser (#0008).
+  packaging/customize.py gera o HTML final substituindo os placeholders:
+    {{BRAND}}       nome do produto (arquivo BRAND)
+    {{BRAND_HTML}}  nome com a última palavra em destaque
+    {{VERSION}}     versão (arquivo VERSION)
+    {{BG}}          data: URI da assets/images/background_image.png (JPEG)
+  Edite à vontade — é só HTML/CSS estático (sem JS). O form de busca é um GET
+  puro. O resultado é embutido no Chromium e servido em chrome://newtab.
+-->
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{BRAND}}</title>
+<style>
+  :root { --red:#e2242f; --bg:#0a0a0c; --panel:#121216; --text:#f4f4f5; --muted:#a1a1aa; --line:#1f1f25; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html,body { height:100%; }
+  body { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+         background:var(--bg); color:var(--text); min-height:100vh; display:flex; flex-direction:column; }
+  .hero { position:relative; flex:1; display:flex; align-items:center; padding:0 8vw;
+          background:#000 url("{{BG}}") center/cover no-repeat; }
+  .hero::after { content:""; position:absolute; inset:0;
+                 background:linear-gradient(90deg, rgba(5,5,7,.94) 0%, rgba(5,5,7,.6) 55%, rgba(5,5,7,.2) 100%); }
+  .hero-inner { position:relative; z-index:1; max-width:780px; }
+  .brand { font-size:clamp(2.4rem,6.5vw,4.4rem); font-weight:800; letter-spacing:-.02em; line-height:1.02; }
+  .brand .accent { color:var(--red); }
+  .tagline { margin-top:1.1rem; font-size:clamp(1rem,2.2vw,1.35rem); color:#e5e5e7; max-width:640px; }
+  .sub { margin-top:.5rem; color:var(--muted); font-size:.9rem; letter-spacing:.02em; }
+  form.search { margin-top:2.1rem; display:flex; max-width:580px;
+                background:rgba(18,18,22,.92); border:1px solid #2a2a30; border-radius:999px; overflow:hidden; }
+  form.search input { flex:1; border:0; background:transparent; color:var(--text); padding:.95rem 1.3rem; font-size:1rem; outline:none; }
+  form.search button { border:0; background:var(--red); color:#fff; padding:0 1.5rem; font-weight:700; cursor:pointer; font-size:1rem; }
+  footer { text-align:center; color:#52525b; font-size:.8rem; padding:1.2rem; border-top:1px solid #16161a; }
+  @media (max-width:640px){ .hero{padding:0 6vw;} }
+</style>
+</head>
+<body>
+  <section class="hero">
+    <div class="hero-inner">
+      <h1 class="brand">{{BRAND_HTML}}</h1>
+      <p class="tagline">Navegador de pesquisa em segurança — companheiro do seu proxy interceptador.</p>
+      <p class="sub">{{BRAND}} {{VERSION}} · M4v3r1ck-Research</p>
+      <form class="search" action="https://duckduckgo.com/" method="GET">
+        <input type="text" name="q" placeholder="Pesquisar ou digitar uma URL" aria-label="Pesquisar">
+        <button type="submit">Ir</button>
+      </form>
+    </div>
+  </section>
+  <footer>{{BRAND}} — New Tab</footer>
+</body>
+</html>

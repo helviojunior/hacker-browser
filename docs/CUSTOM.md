@@ -50,6 +50,7 @@ o script edita o fonte lendo os insumos da raiz, e **falha ruidosamente** se um
 | 0005 | TLS | Não validar HSTS (sem upgrade forçado; erros SSL não-fatais) | — | `net/http/transport_security_state.cc` | `customize.py` — `ShouldUpgradeToSSL`/`ShouldSSLErrorsBeFatal` |
 | 0006 | UI | Remover das configurações as opções de certificado digital e TLS | — | `…/privacy_page/security/security_page.{css,html.ts}` | `customize.py` — CSS `display:none` nos IDs |
 | 0007 | Ícones | Ícones do app/.exe/janela/Sobre gerados da `logo.png` | `assets/logo/logo.png` | `chrome/app/theme/{chromium,default_100_percent,default_200_percent}/…` | `packaging/icons.py` (20 arquivos) |
+| 0008 | NTP | New Tab Page customizada (hero com imagem de fundo) | `assets/images/background_image.png` + `packaging/newtab/newtab.template.html` | `chrome/browser/ui/webui/new_tab_page/new_tab_page_ui.cc` | `customize.py` — request filter + CSP na data source |
 
 <!--
 Modelo de linha:
@@ -178,6 +179,30 @@ todos. **Não** cobertos (ficam com o padrão do Chromium): o wordmark de texto
 `product_logo_animation.svg` e o ícone novo do macOS 26
 (`mac/Assets.xcassets` · `AppIcon.icon` · `Assets.car` — o `app.icns` cobre a
 maioria dos casos; se num macOS recente o ícone do Dock não trocar, é aqui).
+
+### 0008 — New Tab Page customizada
+
+Mostra uma página própria (estilo "Burp Browser") em `chrome://newtab`: um hero
+com a imagem **`assets/images/background_image.png`** de fundo, o nome do
+produto, uma busca e cards. Fontes:
+
+- **`assets/images/background_image.png`** — fundo do hero (qualquer imagem;
+  é recomprimida p/ JPEG e embutida como `data:` URI).
+- **`packaging/newtab/newtab.template.html`** — layout (HTML/CSS estático, sem
+  JS; placeholders `{{BRAND}}`, `{{BRAND_HTML}}`, `{{VERSION}}`, `{{BG}}`).
+  Edite à vontade — trocar o template ou a imagem e rodar `make customize`
+  (ou qualquer build) replica tudo.
+
+`customize.py` gera o HTML e injeta, em `CreateAndAddNewTabPageUiHtmlSource`
+(`new_tab_page_ui.cc`), um `SetRequestFilter` que serve esse HTML no lugar da
+NTP padrão, além de relaxar o CSP (`img-src data:`, `style-src 'unsafe-inline'`,
+`form-action https:`). Prévia renderizada em `.cache/newtab.html` após o
+`make customize` (abra no navegador).
+
+> ⚠️ **Falta verificação num build real** (bloqueado pelo Xcode): a prévia
+> standalone renderiza certo, mas o comportamento servido pela WebUI da NTP (com
+> o CSP e a máquina de estado da NTP) precisa ser confirmado no navegador
+> compilado — pode exigir ajuste fino de CSP.
 
 Para cada item do índice, abra uma subseção abaixo explicando **o quê**, **por
 quê** e **como reaplicar**. Exemplo do formato a seguir:
