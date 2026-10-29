@@ -1,0 +1,28 @@
+// Interface do JS Call Hook (#0009): renderer/worker -> browser.
+// Ver docs/JS_HOOK.md. Overlay para src/components/hacker_js_hook/mojom/.
+module hacker_js_hook.mojom;
+
+// Um registro de chamada de função JS capturado no contexto (frame/worker).
+struct JsCallRecord {
+  int64  ts_ms;          // epoch em ms
+  string url_host;       // #1 host da URL do contexto
+  string script_url;     // #2 URL do script da função
+  string function_name;
+  int32  function_line;
+  string stacktrace;     // #3 JSON (array de frames)
+  string args_json;      // #4 JSON (array; + #6 encode de objetos conhecidos)
+  string return_json;    // #5 JSON
+  string context_type;   // "frame"|"iframe"|"dedicated"|"shared"|"service"
+};
+
+// O browser process grava os lotes no SQLite. Chamada assíncrona, fire-and-forget
+// (sem resposta) para não bloquear o renderer.
+interface JsHookRecorder {
+  Record(array<JsCallRecord> batch);
+};
+
+// Browser -> renderer/worker: empurra a allowlist atual (geria em
+// chrome://settings/hook). O contexto só instrumenta se o host casar e `enabled`.
+interface JsHookConfigClient {
+  UpdateConfig(bool enabled, array<string> monitored_url_patterns);
+};
