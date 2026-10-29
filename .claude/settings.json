@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(cd /Users/m4v3r1ck/Storage/Devel && ls -la photo_indexer/ 2>&1 | head -50)",
+      "Read(//Users/m4v3r1ck/Storage/Devel/**)",
+      "Bash(chmod +x packaging/build.sh packaging/linux/package.sh packaging/windows/package.sh packaging/macos/package.sh)",
+      "Bash(make help *)",
+      "Bash(make -n preview-dmg)",
+      "Bash(python3 -c \"import ast; ast.parse\\(open\\('packaging/customize.py'\\).read\\(\\)\\); print\\('py ok'\\)\")",
+      "Bash(sh -n packaging/build.sh)",
+      "Bash(make bootstrap *)"
+    ]
+  }
+}

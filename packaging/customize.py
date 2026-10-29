@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Aplica as customizações do Hacker Browser no fonte do Chromium (./src).
+
+É IDEMPOTENTE e deve ser rodado a cada atualização do upstream (`make sync`):
+o build (packaging/build.sh) o chama antes do `gn gen`. A fonte de verdade de
+cada customização são os arquivos na RAIZ do repositório — editar o navegador é
+editar esses arquivos, não o fonte do Chromium à mão:
+
+    BRAND     nome do produto            -> #0001 (BRANDING)
+    ABOUT     texto do "Sobre"/créditos  -> #0002 (chromium_strings.grd)
+    UA        User-Agent (com {VERSION}) -> #0003 (user_agent_utils.cc)
+    VERSION   versão do produto (sufixo do UA)
+
+Se algum ÂNCORA tiver mudado no upstream (arquivo/trecho não encontrado), o
+script falha com erro — é o sinal para revisar docs/CUSTOM.md e reajustar, em
+vez de produzir um build sem as customizações. Pule com SKIP_CUSTOMIZE=1.
+
+Decisão do UA (docs/CUSTOM.md #0003): {VERSION} -> versão REAL do Chromium, e
+no fim do UA entra o sufixo do produto "<Token>/<versão do VERSION>".
+"""
+import os
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(os.environ.get('ROOT', Path(__file__).resolve().parents[1]))
+SRC = Path(os.environ.get('SRC', ROOT / 'src'))
+
+BRANDING = SRC / 'chrome' / 'app' / 'theme' / 'chromium' / 'BRANDING'
+STRINGS_GRD = SRC / 'chrome' / 'app' / 'chromium_strings.grd'
+UA_CC = SRC / 'components' / 'embedder_support' / 'user_agent_utils.cc'
+
+UA_MARK_BEGIN = '// >>> HACKER_BROWSER_UA (docs/CUSTOM.md #0003) — gerado por packaging/customize.py'
+UA_MARK_END = '// <<< HACKER_BROWSER_UA'
+
+
+class CustomizeError(RuntimeError):
+    pass
+
+
+def _read_root(name: str) -> str:
+    path = ROOT / name
+    if not path.is_file():
+        raise CustomizeError(f'arquivo de insumo ausente: {path}')
+    return path.read_text(encoding='utf-8').strip('\n')
+
+
+def _cstr(s: str) -> str:
+    """s como literal de string C++ (escapa \\ e ")."""
+    return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
+def _md_to_text(s: str) -> str:
+    """Converte links markdown [texto](url) -> 'texto (url)' (o .grd é texto puro,
+    não renderiza markdown). URL igual ao texto vira só o texto."""
+    def repl(m):
+        label, url = m.group(1), m.group(2)
+        return label if label == url else f'{label} ({url})'
+    return re.sub(r'\[([^\]]+)\]\(([^)]+)\)', repl, s)
+
+
+# -- #0001: nome do produto (BRANDING) --------------------------------------
+
+def customize_branding(brand: str, bundle_id: str) -> int:
+    if not BRANDING.is_file():
+        raise CustomizeError(f'não encontrado: {BRANDING}')
+    text = BRANDING.read_text(encoding='utf-8')
+    changes = 0
+    fields = {'PRODUCT_FULLNAME': brand, 'PRODUCT_SHORTNAME': brand}
+    if bundle_id:
+        fields['MAC_BUNDLE_ID'] = bundle_id
+    for key, value in fields.items():
+        pattern = re.compile(rf'^({re.escape(key)}=).*$', re.MULTILINE)
+        if not pattern.search(text):
+            raise CustomizeError(f'{BRANDING}: chave {key}= não encontrada (âncora mudou?)')
+        new_text, n = pattern.subn(lambda m: m.group(1) + value, text)
+        if n and new_text != text:
+            changes += 1
+        text = new_text
+    BRANDING.write_text(text, encoding='utf-8')
+    return changes
+
+
+# -- #0002: nota de customização no "Sobre" (chromium_strings.grd) ----------
+
+def customize_about(about: str) -> int:
+    """Acrescenta ao copyright do "Sobre" as linhas 'Customized by ...' do ABOUT.
+
+    O nome do produto e o texto base já saem do BRANDING (#0001) e das strings
+    padrão do Chromium (que coincidem com o ABOUT). O único acréscimo é a(s)
+    linha(s) de customização.
+    """
+    notes = [_md_to_text(ln.strip()) for ln in about.splitlines()
+             if ln.strip().lower().startswith('customized by')]
+    if not notes:
+        return 0
+    note = ' '.join(notes)
+    if not STRINGS_GRD.is_file():
+        raise CustomizeError(f'não encontrado: {STRINGS_GRD}')
+    text = STRINGS_GRD.read_text(encoding='utf-8')
+
+    block = re.compile(
+        r'(<message name="IDS_ABOUT_VERSION_COPYRIGHT".*?>)(.*?)(</message>)',
+        re.DOTALL)
+    m = block.search(text)
+    if not m:
+        raise CustomizeError(
+            f'{STRINGS_GRD}: IDS_ABOUT_VERSION_COPYRIGHT não encontrada (âncora mudou?)')
+    body = m.group(2)
+    if note in body:
+        return 0                                  # já aplicado (idempotente)
+    # Insere a nota antes do fecho, preservando a indentação da última linha.
+    stripped = body.rstrip()
+    new_body = f'{stripped} {note}\n      '
+    text = text[:m.start(2)] + new_body + text[m.end(2):]
+    STRINGS_GRD.write_text(text, encoding='utf-8')
+    return 1
+
+
+# -- #0003: User-Agent (user_agent_utils.cc) --------------------------------
+
+def _ua_block(template: str, suffix: str) -> str:
+    """Corpo C++ (com marcadores) que retorna o UA customizado."""
+    parts = template.split('{VERSION}')
+    if len(parts) == 1:                           # sem placeholder de versão
+        expr = f'return {_cstr(template + suffix)};'
+        decl = ''
+    else:
+        head = parts[0]
+        tail = '{VERSION}'.join(parts[1:])        # tolera múltiplos {VERSION}
+        decl = '    const std::string v(version_info::GetVersionNumber());\n'
+        expr = f'return {_cstr(head)} + v + {_cstr(tail + suffix)};'
+    return (f'  {UA_MARK_BEGIN}\n'
+            f'  {{\n'
+            f'{decl}'
+            f'    {expr}\n'
+            f'  }}\n'
+            f'  {UA_MARK_END}\n')
+
+
+def _ensure_version_info_include(text: str) -> str:
+    inc = '#include "components/version_info/version_info.h"'
+    if inc in text:
+        return text
+    m = re.search(r'^#include [<"].*[>"]\s*$', text, re.MULTILINE)
+    if not m:
+        raise CustomizeError(f'{UA_CC}: nenhum #include para ancorar o do version_info')
+    return text[:m.end()] + '\n' + inc + text[m.end():]
+
+
+def customize_user_agent(template: str, suffix: str) -> int:
+    if not UA_CC.is_file():
+        raise CustomizeError(f'não encontrado: {UA_CC}')
+    text = UA_CC.read_text(encoding='utf-8')
+
+    # Remove um bloco nosso anterior (reaplicação idempotente).
+    text = re.sub(re.escape(UA_MARK_BEGIN) + r'.*?' + re.escape(UA_MARK_END) + r'\n',
+                  '', text, flags=re.DOTALL)
+
+    # Âncora: definição de GetUserAgent(...) { ... } neste .cc.
+    sig = re.compile(r'std::string\s+GetUserAgent\s*\([^;{]*\)\s*\{')
+    m = sig.search(text)
+    if not m:
+        raise CustomizeError(
+            f'{UA_CC}: definição de GetUserAgent(...) não encontrada (âncora mudou?)')
+
+    text = _ensure_version_info_include(text)
+    m = sig.search(text)                          # re-localiza após o include
+    insert_at = m.end()
+    text = text[:insert_at] + '\n' + _ua_block(template, suffix) + text[insert_at:]
+    UA_CC.write_text(text, encoding='utf-8')
+    return 1
+
+
+def main() -> int:
+    if os.environ.get('SKIP_CUSTOMIZE'):
+        print('==> SKIP_CUSTOMIZE: customizações puladas')
+        return 0
+    if not (SRC / 'BUILD.gn').is_file():
+        raise CustomizeError(f'checkout do Chromium não encontrado em {SRC} (rode `make bootstrap`)')
+
+    brand = _read_root('BRAND').splitlines()[0].strip()
+    about = _read_root('ABOUT')
+    ua = _read_root('UA').strip()
+    version = _read_root('VERSION').strip()
+    bundle_id = os.environ.get('BUNDLE_ID', '').strip()
+    token = os.environ.get('UA_PRODUCT_TOKEN', '').strip() \
+        or re.sub(r'[^A-Za-z0-9]', '', brand) or 'HackerBrowser'
+    ua_suffix = f' {token}/{version}'
+
+    print(f'==> customizando {SRC}')
+    print(f'    BRAND  = {brand!r}')
+    print(f'    UA     = {ua}')
+    print(f'    sufixo = {ua_suffix!r}')
+
+    n_brand = customize_branding(brand, bundle_id)
+    n_about = customize_about(about)
+    n_ua = customize_user_agent(ua, ua_suffix)
+    print(f'==> OK — branding:{n_brand} about:{n_about} user-agent:{n_ua}')
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except CustomizeError as e:
+        print(f'ERRO de customização: {e}', file=sys.stderr)
+        print('Revise docs/CUSTOM.md (âncoras) ou rode com SKIP_CUSTOMIZE=1 para pular.',
+              file=sys.stderr)
+        sys.exit(1)

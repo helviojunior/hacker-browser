@@ -1,0 +1,165 @@
+# Customizações do Hacker Browser
+
+Este documento é o **registro canônico** de toda customização feita sobre o
+código-fonte original do Chromium. Ele existe por um motivo prático: o fonte do
+Chromium (`./src`) **não é versionado** neste repositório e é atualizado com
+frequência (`make sync`). A cada atualização do upstream, as mudanças locais
+podem ser sobrescritas — é a partir **deste arquivo** que as replicamos.
+
+## Regras
+
+1. **Toda** alteração no fonte do Chromium (`./src`) entra aqui, no mesmo
+   commit que a realiza. Sem exceção.
+2. Prefira **patches versionados** a edições manuais soltas: salve o diff em
+   `docs/patches/NNNN-descricao.patch` e referencie-o na tabela abaixo. Assim,
+   reaplicar após um `make sync` é `git apply` (ou `patch`), não memória.
+3. Customizações de **build** (flags GN) vão em
+   [`../packaging/gn/args.gn`](../packaging/gn/args.gn), não aqui — mas
+   registre a intenção na seção *Build / GN* abaixo.
+4. Ao rebasear sobre um upstream novo: percorra esta lista de cima a baixo,
+   reaplique cada item, e atualize a coluna **Upstream testado** com a versão
+   do Chromium validada.
+
+## Convenção de patches
+
+```sh
+# Depois de editar arquivos em ./src, gere o patch (a partir da raiz do repo):
+git -C src diff -- <caminhos> > docs/patches/0001-minha-mudanca.patch
+
+# Para reaplicar após um make sync:
+git -C src apply ../docs/patches/0001-minha-mudanca.patch
+```
+
+Mantenha cada patch pequeno e temático (um assunto por arquivo).
+
+---
+
+## Índice de customizações
+
+Aplicadas automaticamente por [`../packaging/customize.py`](../packaging/customize.py)
+(idempotente; roda a cada build e `make customize`). Não são patches estáticos:
+o script edita o fonte lendo os insumos da raiz, e **falha ruidosamente** se um
+âncora mudou no upstream.
+
+| #   | Área | Descrição | Fonte | Arquivo em `src/` | Âncora |
+| --- | ---- | --------- | ----- | ----------------- | ------ |
+| 0001 | Branding | Nome do produto → "Hacker Browser" (+ `MAC_BUNDLE_ID`) | `BRAND` | `chrome/app/theme/chromium/BRANDING` | chaves `PRODUCT_FULLNAME=` / `PRODUCT_SHORTNAME=` / `MAC_BUNDLE_ID=` |
+| 0002 | Branding | Linha "Customized by …" no "Sobre" | `ABOUT` | `chrome/app/chromium_strings.grd` | mensagem `IDS_ABOUT_VERSION_COPYRIGHT` |
+| 0003 | Rede | User-Agent customizado | `UA` + `VERSION` | `components/embedder_support/user_agent_utils.cc` | definição de `GetUserAgent(...)` |
+| 0004 | TLS | Aceitar QUALQUER certificado (ignora erros de cert e de cadeia) | — | `chrome/app/chrome_main_delegate.cc`, `chrome/browser/ui/startup/bad_flags_prompt.cc` | **Planejada** — implementar na árvore real |
+| 0005 | TLS | Não validar HSTS (sem upgrade forçado; erros SSL não-fatais) | — | `net/http/transport_security_state.cc` | **Planejada** — implementar na árvore real |
+| 0006 | UI | Remover das configurações as opções de certificado digital e TLS | — | `chrome/browser/resources/settings/privacy_page/security_page.*`, entrada "Gerenciar certificados" | **Planejada** — implementar na árvore real |
+
+<!--
+Modelo de linha:
+| 0001 | Branding | Nome/ícone do produto → "Hacker Browser" | chrome/app/theme/..., chrome/common/... | docs/patches/0001-branding.patch | 142.0.7xxx |
+-->
+
+---
+
+## Detalhamento
+
+### Insumos de branding na raiz do repositório
+
+Alguns valores de customização são mantidos em arquivos na **raiz** do repo,
+como fonte única de verdade; os patches sobre `src/` devem consumi-los (não
+duplicar o texto):
+
+- **`BRAND`** — nome do produto (`Hacker Browser`). O `Makefile` já lê este
+  arquivo para nomear o `.app`/volume do `.dmg` (`APP_NAME`). Destino no fonte:
+  arquivo `BRANDING` do Chromium.
+- **`ABOUT`** — texto do "Sobre"/créditos exibido no navegador.
+- **`UA`** — User-Agent completo, com o placeholder `{VERSION}` a ser
+  substituído pela versão do Chrome em tempo de build/execução.
+
+### 0003 — User-Agent
+
+Decisão: o placeholder `{VERSION}` no arquivo `UA` é substituído pela **versão
+real do Chromium** (`version_info::GetVersionNumber()`), e no fim do UA entra o
+**sufixo do produto** `<Token>/<VERSION>` (Token derivado do `BRAND`, sem
+espaços; ou `UA_PRODUCT_TOKEN`). Resultado atual:
+
+```
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/<chromium> Safari/537.36 M4v3r1ck-Research HackerBrowser/0.1.0-dev
+```
+
+O script injeta um bloco marcado (`// >>> HACKER_BROWSER_UA … // <<<`) no topo de
+`GetUserAgent(...)`, com `return` antecipado. Reaplicar é reexecutar o script.
+
+**Superfícies ainda NÃO cobertas** (o UA não é a única pista enviada aos sites):
+- **Client Hints** (`Sec-CH-UA`, `Sec-CH-UA-Platform`, …) revelam marca/versão
+  reais independentemente do UA string. Para alinhá-los seria preciso mexer em
+  `GetUserAgentMetadata()`.
+- **UA fixo com token de macOS** é enviado em TODAS as plataformas (Linux/Windows
+  também se anunciam como Mac) — intencional p/ fingerprint consistente.
+
+> Os âncoras acima refletem o layout usual do Chromium; confirme-os no fonte
+> baixado e ajuste o script se o upstream os mover.
+
+### 0004 / 0005 / 0006 — Bypass de TLS/HSTS e limpeza da UI (PLANEJADAS)
+
+> ⚠️ **Segurança:** estas mudanças tornam o navegador **inseguro para uso
+> geral** — ele passa a confiar em qualquer certificado e a ignorar HSTS, o que
+> abre a porta para MITM. É intencional e destinado SOMENTE a testes de
+> segurança autorizados com proxy interceptador (uso tipo "Burp Browser"). Não
+> use este build para navegação pessoal.
+
+Serão implementadas contra a árvore real (checkout em andamento). Abordagem
+recomendada, priorizando estabilidade a cada `make sync`:
+
+**0004 — Aceitar qualquer certificado.** ✅ _Abordagem confirmada pelo usuário:_
+forçar `--ignore-certificate-errors` (em vez de patchear o `CertVerifyProc`, que
+muda muito entre versões), reaproveitando a plumbing que o Chromium já tem:
+- Em `ChromeMainDelegate` (`chrome/app/chrome_main_delegate.cc`), anexar
+  `--ignore-certificate-errors` à `base::CommandLine::ForCurrentProcess()` no
+  startup, de forma incondicional.
+- Remover `kIgnoreCertificateErrors` da lista `kBadFlags` em
+  `chrome/browser/ui/startup/bad_flags_prompt.cc` para suprimir o aviso de
+  "flag não suportada".
+- Efeito: erros de certificado (expirado, auto-assinado, CN/SAN errado, cadeia
+  quebrada) deixam de bloquear o carregamento.
+
+**0005 — Não validar HSTS.** Em `net/http/transport_security_state.cc`:
+- `ShouldUpgradeToSSL()` → `return false;` (não força http→https).
+- `ShouldSSLErrorsBeFatal()` → `return false;` (erros deixam de ser fatais, sem
+  interstício sem opção de prosseguir).
+
+**0006 — Remover a UI de certificado/TLS.** WebUI (Polymer/TS) — a parte mais
+sensível a versão:
+- Em `chrome/browser/resources/settings/privacy_page/security_page.{ts,html}`,
+  ocultar a entrada "Gerenciar certificados" e os controles de HTTPS/TLS
+  ("Sempre usar conexões seguras" / HTTPS-First Mode).
+- Confirmar os nomes/IDs dos elementos no fonte baixado (mudam com frequência).
+
+Como estas são edições de código C++/WebUI (não derivadas de arquivos de insumo
+da raiz), serão aplicadas por funções próprias em `packaging/customize.py` com
+âncoras verificadas — ou, se a edição for muito posicional, como patch em
+`docs/patches/`. Decidimos item a item ao ver a árvore real.
+
+Para cada item do índice, abra uma subseção abaixo explicando **o quê**, **por
+quê** e **como reaplicar**. Exemplo do formato a seguir:
+
+<!--
+### 0001 — Branding (nome e ícones do produto)
+
+**Requisito:** o produto se chama "Hacker Browser", não "Chromium".
+
+**Arquivos tocados em `src/`:**
+- `chrome/app/theme/chromium/BRANDING`
+- `chrome/common/chrome_constants.cc`
+
+**Como aplicar:**
+`git -C src apply ../docs/patches/0001-branding.patch`
+
+**Riscos no rebase:** `BRANDING` muda de formato ocasionalmente; conferir as
+chaves `PRODUCT_FULLNAME` / `PRODUCT_SHORTNAME` após o sync.
+-->
+
+## Seção: Build / GN
+
+Flags e opções de build (arquivo [`../packaging/gn/args.gn`](../packaging/gn/args.gn)):
+
+| Flag | Valor | Motivo |
+| ---- | ----- | ------ |
+| `enable_nacl` | `false` | NaCl é legado; reduz o build. |
+| `blink_symbol_level` | `0` | Acelera o link. |

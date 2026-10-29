@@ -1,0 +1,27 @@
+# Argumentos GN base do Hacker Browser — aplicados a TODOS os alvos.
+#
+# target_os / target_cpu / is_debug / is_component_build / symbol_level saem do
+# packaging/build.sh (variam por alvo) — NÃO os repita aqui.
+#
+# Este é o lugar das customizações de BUILD (flags GN). Customizações de código
+# ficam no fonte em ../src e são registradas em docs/CUSTOM.md.
+
+# NaCl saiu do Chromium moderno e só aumenta o build.
+enable_nacl = false
+
+# Símbolos do Blink em 0 (acelera muito o link; o resto já vem de build.sh).
+blink_symbol_level = 0
+
+# --- Opcionais comuns (descomente conforme o requisito) --------------------
+
+# Codecs proprietários (H.264 / AAC) — necessários para muitos sites de vídeo.
+# proprietary_codecs = true
+# ffmpeg_branding = "Chrome"
+
+# Build "oficial" — mais otimizado, porém MUITO mais lento e exige perfis PGO.
+# Para desenvolvimento, deixe desligado.
+# is_official_build = true
+
+# Desliga o relato ao Google / integrações internas.
+# enable_reporting = false
+# use_official_google_api_keys = false

@@ -1,0 +1,90 @@
+# ---------------------------------------------------------------------------
+# macOS
+# ---------------------------------------------------------------------------
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon
+._*
+.DocumentRevisions-V100
+.fseventsd
+.Spotlight-V100
+.TemporaryItems
+.Trashes
+.VolumeIcon.icns
+.com.apple.timemachine.donotpresent
+.AppleDB
+.AppleDesktop
+Network Trash Folder
+Temporary Items
+.apdisk
+
+# ---------------------------------------------------------------------------
+# Windows
+# ---------------------------------------------------------------------------
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+*.stackdump
+[Dd]esktop.ini
+$RECYCLE.BIN/
+*.cab
+*.msi
+*.msix
+*.msm
+*.msp
+*.lnk
+
+# ---------------------------------------------------------------------------
+# Linux
+# ---------------------------------------------------------------------------
+*~
+.fuse_hidden*
+.directory
+.Trash-*
+.nfs*
+
+# ---------------------------------------------------------------------------
+# Editors / IDEs
+# ---------------------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+*.swo
+*.sublime-workspace
+*.sublime-project
+*.bak
+*.tmp
+
+# ---------------------------------------------------------------------------
+# Hacker Browser — checkout do Chromium e artefatos de build
+# ---------------------------------------------------------------------------
+# O código-fonte do Chromium (gigante, com VCS próprio) NÃO é versionado aqui:
+# ele é baixado pelo depot_tools (`make bootstrap`) em ./src. O diretório é
+# ignorado por inteiro (o próprio Chromium tem README.md/BUILD.gn lá dentro).
+# A explicação de como popular ./src está no README.md da raiz.
+/src/
+
+# gclient / depot_tools
+/.gclient
+/.gclient_entries
+/.gclient_previous_sync_commits
+/.cipd
+/.cipd_client
+/.depot_tools/
+/_gclient_*/
+/_bad_scm/
+
+# Saída de build e instaladores
+/dist/*
+!/dist/.gitkeep
+/out/
+
+# Logo gerado/baixado (mantém só o .gitkeep)
+/assets/logo/*
+!/assets/logo/.gitkeep
+
+# Python
+__pycache__/
+*.py[cod]
