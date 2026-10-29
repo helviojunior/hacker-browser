@@ -13,6 +13,9 @@ inline constexpr char kEnabled[] = "hacker_browser.js_hook.enabled";
 // list<string> — padrões de URL monitorados (ex.: "*.alvo.com/*").
 inline constexpr char kMonitoredUrls[] = "hacker_browser.js_hook.monitored_urls";
 
+// bool — exporta material de CryptoKeys extraíveis (segredos!). Off por padrão.
+inline constexpr char kExportKeys[] = "hacker_browser.js_hook.export_keys";
+
 // Registra as prefs acima (chamar no registro de prefs do profile).
 void RegisterProfilePrefs(PrefRegistrySimple* registry);
 

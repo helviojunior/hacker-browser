@@ -79,14 +79,19 @@ objetos conhecidos.
 A allowlist é configurada por uma **página no `chrome://settings`** (não só por
 flag), persistida numa **pref** e empurrada aos renderers/workers.
 
-- **Pref:** `hacker_browser.js_hook.monitored_urls` (lista de padrões, ex.
-  `*.alvo.com/*`) + `hacker_browser.js_hook.enabled` (toggle global).
+- **Prefs:** `hacker_browser.js_hook.enabled` (toggle global),
+  `hacker_browser.js_hook.monitored_urls` (lista de padrões, ex. `*.alvo.com/*`)
+  e `hacker_browser.js_hook.export_keys` (exportar material de CryptoKeys
+  extraíveis — segredos).
 - **UI:** uma subpágina própria em **`chrome://settings/hook`** (WebUI
-  Polymer/TS): campo para adicionar padrão de URL, lista com remover, e um
-  switch de liga/desliga. Precisa de: um `settings-hook-page` em
+  Polymer/TS): switch de liga/desliga, campo para adicionar padrão de URL +
+  lista com remover, e um switch **"Exportar material de chaves (CryptoKey)"**
+  com aviso de que captura segredos. Precisa de: um `settings-hook-page` em
   `chrome/browser/resources/settings/hook_page/`, a rota `HOOK` em
   `router.ts`/`routes`, entrada no menu lateral (`settings_menu`), strings
-  (`settings_strings.grdp`) e um handler (`HookHandler`) que lê/escreve a pref.
+  (`settings_strings.grdp`) e um handler (`HookHandler`) que lê/escreve as prefs.
+- As flags `--hacker-js-hook-allow` e `--hacker-js-hook-export-keys` seguem como
+  override/CI.
 - **Propagação:** ao mudar a pref, o browser envia a allowlist atual a cada
   contexto (direção browser→renderer do `JsHookRecorder`, ou leitura na criação
   do contexto). O renderer só instrumenta se o host casar — senão o prólogo do

@@ -10,6 +10,7 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
   // usuário escolher alvos em chrome://settings/hook.
   registry->RegisterBooleanPref(kEnabled, false);
   registry->RegisterListPref(kMonitoredUrls);
+  registry->RegisterBooleanPref(kExportKeys, false);
 }
 
 }  // namespace hacker_js_hook::prefs

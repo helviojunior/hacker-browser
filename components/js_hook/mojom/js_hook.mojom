@@ -21,8 +21,11 @@ interface JsHookRecorder {
   Record(array<JsCallRecord> batch);
 };
 
-// Browser -> renderer/worker: empurra a allowlist atual (geria em
+// Browser -> renderer/worker: empurra a config atual (geria em
 // chrome://settings/hook). O contexto só instrumenta se o host casar e `enabled`.
+// `export_keys` libera o export de material de CryptoKeys extraíveis.
 interface JsHookConfigClient {
-  UpdateConfig(bool enabled, array<string> monitored_url_patterns);
+  UpdateConfig(bool enabled,
+               array<string> monitored_url_patterns,
+               bool export_keys);
 };

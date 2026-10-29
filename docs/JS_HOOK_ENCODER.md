@@ -80,7 +80,8 @@ cap de binário** — é pequeno e valioso, capturamos inteiro. Detecção em 3 
 | `CryptoKey` | `{"__t":"CryptoKey","keyType":"public\|private\|secret","alg":<algorithm>,"extractable":<bool>,"usages":[…]}` — `alg` traz, p/ RSA, `name/modulusLength/publicExponent/hash`; p/ EC, `name/namedCurve`. |
 | `CryptoKeyPair` | `{"__t":"CryptoKeyPair","publicKey":<CryptoKey>,"privateKey":<CryptoKey>}` |
 
-Se `extractable` e a flag `--hacker-js-hook-export-keys` estiver ligada, anexa
+Se `extractable` e o **"Exportar material de chaves"** estiver ligado (em
+`chrome://settings/hook`, ou a flag `--hacker-js-hook-export-keys`), anexa
 `"export"` com o material: `subtle.exportKey("jwk"|"pkcs8"|"spki"|"raw")`
 (assíncrono, fora do caminho da chamada) → inclui os componentes privados.
 
