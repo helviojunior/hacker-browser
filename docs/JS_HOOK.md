@@ -123,6 +123,9 @@ flag), persistida numa **pref** e empurrada aos renderers/workers.
 
 ## #6 — encode de objetos conhecidos
 
+> Especificação completa (envelope, taxonomia de tipos, limites, ciclos e
+> estratégia de implementação): **[JS_HOOK_ENCODER.md](JS_HOOK_ENCODER.md)**.
+
 Serialização em envelope `{"__t":"<tipo>","v":<...>}`. Tipos tratados:
 `URL`, `Request`, `Response`, `Headers`, `FormData`, `URLSearchParams`, `Blob`/
 `File`, `ArrayBuffer`/`TypedArray`/`DataView` (base64 + metadados), `Date`,
