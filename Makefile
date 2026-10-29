@@ -119,6 +119,7 @@ check-src:
 all:			## Compila tudo que ESTE host suporta, em ./dist
 	@echo "==> make all em $(HOST_OS)/$(HOST_ARCH): $(ALL_TARGETS)"
 	@echo "==> Nota: $(OTHER_HINT)"
+	@echo "==> Todas as plataformas: via CI (.github/workflows/build.yml, na Release)."
 	$(MAKE) $(ALL_TARGETS)
 
 local:			## Compila só a versão deste SO/arquitetura (host atual)

@@ -1,0 +1,83 @@
+name: build
+
+# Compila o Hacker Browser para TODAS as plataformas — um runner NATIVO por
+# SO/arquitetura. O Chromium não cross-compila tudo num host só (macOS só em
+# macOS; Windows precisa de toolchain própria; ver README), então "gerar de
+# todos" = uma matriz com um runner por alvo, cada um chamando `make <alvo>`.
+#
+# ⚠️ REQUER RUNNERS SELF-HOSTED. A build do Chromium precisa de ~100 GB livres,
+# toolchains nativas (Xcode no macOS; Visual Studio/SDK no Windows; clang+libs
+# no Linux) e horas — os runners hospedados do GitHub NÃO têm disco/tempo. Dê
+# aos seus runners os labels usados em `runs-on` abaixo.
+#
+# O checkout do Chromium em ./src PERSISTE entre runs no runner (por isso
+# `clean: false` no checkout; `bootstrap` é idempotente e `sync` atualiza).
+#
+# Disparo: SOMENTE quando uma nova Release é publicada no GitHub. Os
+# instaladores de dist/ são anexados a essa Release.
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write        # anexar os instaladores à Release
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runs-on }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-x64,     target: mac-x64,     runs-on: [self-hosted, macos, x64] }
+          - { name: macos-arm64,   target: mac-arm64,   runs-on: [self-hosted, macos, arm64] }
+          - { name: linux-x64,     target: linux-x64,   runs-on: [self-hosted, linux, x64] }
+          - { name: linux-arm64,   target: linux-arm64, runs-on: [self-hosted, linux, arm64] }
+          - { name: windows-x64,   target: win-x64,     runs-on: [self-hosted, windows, x64] }
+          - { name: windows-arm64, target: win-arm64,   runs-on: [self-hosted, windows, arm64] }
+    defaults:
+      run:
+        # Windows: usa o Git Bash. O runner precisa ter `make` e um shell onde
+        # os utilitários do depot_tools (gn/autoninja/gclient) estejam no PATH.
+        shell: bash
+    steps:
+      - name: Checkout (ferramental deste repo)
+        uses: actions/checkout@v4
+        with:
+          clean: false        # NÃO apagar ./src (checkout gigante do Chromium) entre runs
+
+      - name: Versão = tag da Release
+        run: |
+          v='${{ github.event.release.tag_name }}'
+          v="${v#v}"          # remove o 'v' inicial, se houver (v1.2.3 -> 1.2.3)
+          printf '%s\n' "$v" > VERSION
+          echo "Versão do build: $v"
+
+      - name: Bootstrap (depot_tools + fonte do Chromium em ./src)
+        run: make bootstrap NO_HISTORY=1
+
+      - name: Sync (última versão + aplica customizações no build)
+        run: make sync
+
+      - name: Build + empacotar (${{ matrix.target }})
+        run: make ${{ matrix.target }}
+
+      - name: Publica artefatos do run (dist/)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Anexa os instaladores à Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          tag_name: ${{ github.event.release.tag_name }}

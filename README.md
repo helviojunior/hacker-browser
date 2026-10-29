@@ -76,7 +76,14 @@ app Qt, **não** cross-compila todas as plataformas de uma só máquina:
 | **Windows** | `.zip` + `mini_installer` | Windows nativo, ou cross do Linux | `x64`, `arm64` |
 
 Alvos individuais: `make mac-arm64`, `make linux-x64`, `make win-x64`, etc.
-Para builds de todas as plataformas, use uma matriz de CI (um runner por SO).
+
+**Todas as plataformas:** não há como cross-compilar os 3 SOs num host só
+(macOS só compila em macOS). A build completa sai da **CI**:
+[`.github/workflows/build.yml`](.github/workflows/build.yml) tem uma matriz com
+um runner **nativo** por SO/arquitetura, cada um chamando `make <alvo>`. Ela
+dispara **ao publicar uma Release** no GitHub e anexa os instaladores à própria
+Release. Requer **runners self-hosted** (o Chromium não cabe nos hospedados do
+GitHub) com os labels de `runs-on`.
 
 ### macOS: `.app` e `.dmg`
 
