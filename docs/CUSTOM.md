@@ -46,9 +46,9 @@ o script edita o fonte lendo os insumos da raiz, e **falha ruidosamente** se um
 | 0001 | Branding | Nome do produto → "Hacker Browser" (+ `MAC_BUNDLE_ID`) | `BRAND` | `chrome/app/theme/chromium/BRANDING` | chaves `PRODUCT_FULLNAME=` / `PRODUCT_SHORTNAME=` / `MAC_BUNDLE_ID=` |
 | 0002 | Branding | Linha "Customized by …" no "Sobre" | `ABOUT` | `chrome/app/chromium_strings.grd` | mensagem `IDS_ABOUT_VERSION_COPYRIGHT` |
 | 0003 | Rede | User-Agent customizado | `UA` + `VERSION` | `components/embedder_support/user_agent_utils.cc` | definição de `GetUserAgent(...)` |
-| 0004 | TLS | Aceitar QUALQUER certificado (ignora erros de cert e de cadeia) | — | `chrome/app/chrome_main_delegate.cc`, `chrome/browser/ui/startup/bad_flags_prompt.cc` | **Planejada** — implementar na árvore real |
-| 0005 | TLS | Não validar HSTS (sem upgrade forçado; erros SSL não-fatais) | — | `net/http/transport_security_state.cc` | **Planejada** — implementar na árvore real |
-| 0006 | UI | Remover das configurações as opções de certificado digital e TLS | — | `chrome/browser/resources/settings/privacy_page/security_page.*`, entrada "Gerenciar certificados" | **Planejada** — implementar na árvore real |
+| 0004 | TLS | Aceitar QUALQUER certificado (ignora erros de cert e de cadeia) | — | `chrome/app/chrome_main_delegate.cc`, `chrome/browser/ui/startup/bad_flags_prompt.cc` | `customize.py` — `BasicStartupComplete()` + lista `kBadFlags` |
+| 0005 | TLS | Não validar HSTS (sem upgrade forçado; erros SSL não-fatais) | — | `net/http/transport_security_state.cc` | `customize.py` — `ShouldUpgradeToSSL`/`ShouldSSLErrorsBeFatal` |
+| 0006 | UI | Remover das configurações as opções de certificado digital e TLS | — | `…/privacy_page/security/security_page.{css,html.ts}` | `customize.py` — CSS `display:none` nos IDs |
 | 0007 | Ícones | Ícones do app/.exe/janela/Sobre gerados da `logo.png` | `assets/logo/logo.png` | `chrome/app/theme/{chromium,default_100_percent,default_200_percent}/…` | `packaging/icons.py` (20 arquivos) |
 
 <!--
@@ -97,7 +97,28 @@ O script injeta um bloco marcado (`// >>> HACKER_BROWSER_UA … // <<<`) no topo
 > Os âncoras acima refletem o layout usual do Chromium; confirme-os no fonte
 > baixado e ajuste o script se o upstream os mover.
 
-### 0004 / 0005 / 0006 — Bypass de TLS/HSTS e limpeza da UI (PLANEJADAS)
+### 0004 / 0005 / 0006 — Bypass de TLS/HSTS e limpeza da UI (IMPLEMENTADAS)
+
+> _Implementadas em `packaging/customize.py` contra o Chromium 159 e aplicadas a
+> cada build/`make customize` (idempotentes; falham ruidosamente se um âncora
+> mudar). Resumo do que cada uma faz no fonte:_
+>
+> - **0004** — injeta, no topo de `ChromeMainDelegate::BasicStartupComplete()`,
+>   um bloco que faz `AppendSwitch(switches::kIgnoreCertificateErrors)` (todos os
+>   processos); e remove a linha `switches::kIgnoreCertificateErrors,` da lista
+>   `kBadFlags` (some o aviso de "flag não suportada").
+> - **0005** — substitui o corpo de `TransportSecurityState::ShouldUpgradeToSSL`
+>   e `::ShouldSSLErrorsBeFatal` por `return false;` (sem dead-code).
+> - **0006** — acrescenta ao `security_page.css` um `display:none !important`
+>   nos IDs `#manageCertificatesLinkRow`, `#secureConnectionsSection` e
+>   `#httpsOnlyModeToggle` (verifica antes que os IDs ainda existem no
+>   `security_page.html.ts`). Oculta sem reescrever o template Lit.
+>
+> ⚠️ **Falta verificação visual/funcional**: a build de macOS está bloqueada
+> (ver README: exige Xcode completo). Confirmar num build real que a UI some e
+> que sites com certificado inválido/HSTS carregam.
+
+Abordagem (registro histórico):
 
 > ⚠️ **Segurança:** estas mudanças tornam o navegador **inseguro para uso
 > geral** — ele passa a confiar em qualquer certificado e a ignorar HSTS, o que

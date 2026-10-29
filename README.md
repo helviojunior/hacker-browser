@@ -28,6 +28,34 @@ navegador.
         └── Dockerfile    #   builder do .dmg
 ```
 
+## Pré-requisitos
+
+A build do Chromium tem requisitos próprios (ver a documentação oficial por SO).
+Em especial:
+
+- **macOS**: exige o **Xcode completo** — as *Command Line Tools* sozinhas não
+  bastam. Dois motivos: o `gn gen` chama `xcodebuild -version` (falha com
+  `tool 'xcodebuild' requires Xcode`), e a build usa o `actool` (compila o
+  *asset catalog* do ícone do `.app`), que **não existe nas CLT**. Instale o
+  Xcode e aponte para ele:
+
+  ```sh
+  # Opção A — App Store: instale o "Xcode".
+  # Opção B — via CLI (precisa do Homebrew):
+  #   brew install xcodesorg/made/xcodes && xcodes install --latest
+
+  # Depois, aponte o toolchain e aceite a licença:
+  sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+  sudo xcodebuild -license accept
+  sudo xcodebuild -runFirstLaunch
+
+  # Verifique (deve imprimir a versão, sem erro):
+  xcodebuild -version
+  ```
+
+- **Todos os SOs**: Python 3, Git e ~100 GB livres para o checkout + build.
+  O `depot_tools` é baixado pelo `make bootstrap` (não precisa instalar à parte).
+
 ## Primeiros passos
 
 ```sh

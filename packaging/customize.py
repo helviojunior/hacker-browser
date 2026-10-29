@@ -33,6 +33,24 @@ UA_CC = SRC / 'components' / 'embedder_support' / 'user_agent_utils.cc'
 UA_MARK_BEGIN = '// >>> HACKER_BROWSER_UA (docs/CUSTOM.md #0003) — gerado por packaging/customize.py'
 UA_MARK_END = '// <<< HACKER_BROWSER_UA'
 
+# #0004 — aceitar qualquer certificado
+CHROME_MAIN_DELEGATE = SRC / 'chrome' / 'app' / 'chrome_main_delegate.cc'
+BAD_FLAGS = SRC / 'chrome' / 'browser' / 'ui' / 'startup' / 'bad_flags_prompt.cc'
+CERT_MB = '// >>> HACKER_BROWSER_IGNORE_CERT (docs/CUSTOM.md #0004)'
+CERT_ME = '// <<< HACKER_BROWSER_IGNORE_CERT'
+
+# #0005 — ignorar HSTS
+TRANSPORT_SECURITY = SRC / 'net' / 'http' / 'transport_security_state.cc'
+
+# #0006 — remover UI de certificado/TLS
+SECURITY_TS = (SRC / 'chrome' / 'browser' / 'resources' / 'settings' / 'privacy_page'
+               / 'security' / 'security_page.html.ts')
+SECURITY_CSS = (SRC / 'chrome' / 'browser' / 'resources' / 'settings' / 'privacy_page'
+                / 'security' / 'security_page.css')
+HIDE_UI_IDS = ['manageCertificatesLinkRow', 'secureConnectionsSection', 'httpsOnlyModeToggle']
+UI_MB = '/* >>> HACKER_BROWSER_HIDE_TLS_UI (docs/CUSTOM.md #0006) */'
+UI_ME = '/* <<< HACKER_BROWSER_HIDE_TLS_UI */'
+
 
 class CustomizeError(RuntimeError):
     pass
@@ -57,6 +75,45 @@ def _md_to_text(s: str) -> str:
         label, url = m.group(1), m.group(2)
         return label if label == url else f'{label} ({url})'
     return re.sub(r'\[([^\]]+)\]\(([^)]+)\)', repl, s)
+
+
+def _strip_block(text: str, mb: str, me: str) -> str:
+    """Remove um bloco marcado (mb..me + \\n), para reaplicação idempotente."""
+    return re.sub(re.escape(mb) + r'.*?' + re.escape(me) + r'\n', '', text, flags=re.DOTALL)
+
+
+def _inject_after_sig(text: str, sig_pattern: str, block: str,
+                      mb: str, me: str, where) -> str:
+    """Insere `block` logo após o '{' de uma definição (âncora `sig_pattern`).
+    Idempotente: remove um bloco nosso anterior inclusive o '\\n' e a indentação
+    à frente do marcador (senão acumularia linhas em branco a cada run)."""
+    text = re.sub(r'\n[ \t]*' + re.escape(mb) + r'.*?' + re.escape(me) + r'\n',
+                  '', text, flags=re.DOTALL)
+    m = re.search(sig_pattern, text)
+    if not m:
+        raise CustomizeError(f'{where}: âncora não encontrada ({sig_pattern})')
+    at = m.end()
+    return text[:at] + '\n' + block + text[at:]
+
+
+def _replace_body(text: str, sig_pattern: str, new_body: str, where) -> str:
+    """Troca o CORPO de uma função (entre '{' e o '}' casado) por `new_body`.
+    Evita o 'dead code' de um return antecipado. Corpos simples (sem chaves em
+    strings/comentários) — o caso das funções de HSTS."""
+    m = re.search(sig_pattern, text)
+    if not m:
+        raise CustomizeError(f'{where}: âncora não encontrada ({sig_pattern})')
+    start = m.end()                         # logo após o '{' da assinatura
+    depth, i = 1, start
+    while i < len(text) and depth:
+        if text[i] == '{':
+            depth += 1
+        elif text[i] == '}':
+            depth -= 1
+        i += 1
+    if depth:
+        raise CustomizeError(f'{where}: chave de fechamento não encontrada')
+    return text[:start] + new_body + text[i - 1:]
 
 
 # -- #0001: nome do produto (BRANDING) --------------------------------------
@@ -163,25 +220,101 @@ def _ensure_version_info_include(text: str) -> str:
 def customize_user_agent(template: str, suffix: str) -> int:
     if not UA_CC.is_file():
         raise CustomizeError(f'não encontrado: {UA_CC}')
-    text = UA_CC.read_text(encoding='utf-8')
+    orig = UA_CC.read_text(encoding='utf-8')
+    text = _ensure_version_info_include(orig)
+    text = _inject_after_sig(
+        text, r'std::string\s+GetUserAgent\s*\([^;{]*\)\s*\{',
+        _ua_block(template, suffix), UA_MARK_BEGIN, UA_MARK_END, UA_CC)
+    if text != orig:
+        UA_CC.write_text(text, encoding='utf-8')
+        return 1
+    return 0
 
-    # Remove um bloco nosso anterior (reaplicação idempotente).
-    text = re.sub(re.escape(UA_MARK_BEGIN) + r'.*?' + re.escape(UA_MARK_END) + r'\n',
-                  '', text, flags=re.DOTALL)
 
-    # Âncora: definição de GetUserAgent(...) { ... } neste .cc.
-    sig = re.compile(r'std::string\s+GetUserAgent\s*\([^;{]*\)\s*\{')
-    m = sig.search(text)
-    if not m:
-        raise CustomizeError(
-            f'{UA_CC}: definição de GetUserAgent(...) não encontrada (âncora mudou?)')
+# -- #0004: aceitar qualquer certificado ------------------------------------
 
-    text = _ensure_version_info_include(text)
-    m = sig.search(text)                          # re-localiza após o include
-    insert_at = m.end()
-    text = text[:insert_at] + '\n' + _ua_block(template, suffix) + text[insert_at:]
-    UA_CC.write_text(text, encoding='utf-8')
-    return 1
+def customize_ignore_cert_errors() -> int:
+    changes = 0
+    # (a) Força --ignore-certificate-errors em todos os processos, no startup.
+    if not CHROME_MAIN_DELEGATE.is_file():
+        raise CustomizeError(f'não encontrado: {CHROME_MAIN_DELEGATE}')
+    text = CHROME_MAIN_DELEGATE.read_text(encoding='utf-8')
+    block = (
+        f'  {CERT_MB}\n'
+        '  // Aceitar qualquer certificado: força --ignore-certificate-errors\n'
+        '  // em todos os processos. Gerado por packaging/customize.py.\n'
+        '  {\n'
+        '    base::CommandLine* hb_cl = base::CommandLine::ForCurrentProcess();\n'
+        '    if (!hb_cl->HasSwitch(switches::kIgnoreCertificateErrors)) {\n'
+        '      hb_cl->AppendSwitch(switches::kIgnoreCertificateErrors);\n'
+        '    }\n'
+        '  }\n'
+        f'  {CERT_ME}\n')
+    new = _inject_after_sig(
+        text,
+        r'std::optional<int>\s+ChromeMainDelegate::BasicStartupComplete\s*\(\s*\)\s*\{',
+        block, CERT_MB, CERT_ME, CHROME_MAIN_DELEGATE)
+    if new != text:
+        CHROME_MAIN_DELEGATE.write_text(new, encoding='utf-8')
+        changes += 1
+    # (b) Remove o aviso de "flag não suportada" (bad flags).
+    if not BAD_FLAGS.is_file():
+        raise CustomizeError(f'não encontrado: {BAD_FLAGS}')
+    bf = BAD_FLAGS.read_text(encoding='utf-8')
+    new_bf, n = re.subn(r'^[ \t]*switches::kIgnoreCertificateErrors,[ \t]*\r?\n',
+                        '', bf, flags=re.MULTILINE)
+    if n:                                   # n==0 na 2ª run: já removido (idempotente)
+        BAD_FLAGS.write_text(new_bf, encoding='utf-8')
+        changes += 1
+    return changes
+
+
+# -- #0005: ignorar HSTS -----------------------------------------------------
+
+def customize_disable_hsts() -> int:
+    if not TRANSPORT_SECURITY.is_file():
+        raise CustomizeError(f'não encontrado: {TRANSPORT_SECURITY}')
+    text = TRANSPORT_SECURITY.read_text(encoding='utf-8')
+    orig = text
+    text = _replace_body(
+        text,
+        r'bool\s+TransportSecurityState::ShouldSSLErrorsBeFatal\s*\([^{]*\)\s*\{',
+        '\n  // HACKER_BROWSER (docs/CUSTOM.md #0005): erros de SSL/HSTS nunca fatais.\n'
+        '  return false;\n',
+        'ShouldSSLErrorsBeFatal')
+    text = _replace_body(
+        text,
+        r'bool\s+TransportSecurityState::ShouldUpgradeToSSL\s*\([^{]*\)\s*\{',
+        '\n  // HACKER_BROWSER (docs/CUSTOM.md #0005): ignora HSTS — sem upgrade forçado.\n'
+        '  return false;\n',
+        'ShouldUpgradeToSSL')
+    if text != orig:
+        TRANSPORT_SECURITY.write_text(text, encoding='utf-8')
+        return 1
+    return 0
+
+
+# -- #0006: remover UI de certificado/TLS (oculta via CSS) -------------------
+
+def customize_hide_tls_ui() -> int:
+    if not SECURITY_TS.is_file() or not SECURITY_CSS.is_file():
+        raise CustomizeError('arquivos da security page não encontrados (layout mudou?)')
+    ts = SECURITY_TS.read_text(encoding='utf-8')
+    missing = [i for i in HIDE_UI_IDS if f'id="{i}"' not in ts]
+    if missing:
+        raise CustomizeError(f'IDs da UI não encontrados (upstream mudou?): {missing}')
+    orig = SECURITY_CSS.read_text(encoding='utf-8')
+    base = _strip_block(orig, UI_MB, UI_ME).rstrip('\n') + '\n'
+    selector = ',\n'.join(f'#{i}' for i in HIDE_UI_IDS)
+    block = (f'\n{UI_MB}\n'
+             '/* Oculta certificados e TLS/HTTPS das configurações. */\n'
+             f'{selector} {{\n  display: none !important;\n}}\n'
+             f'{UI_ME}\n')
+    new = base + block
+    if new != orig:
+        SECURITY_CSS.write_text(new, encoding='utf-8')
+        return 1
+    return 0
 
 
 # -- #0007: ícones do navegador (a partir de assets/logo/logo.png) ----------
@@ -222,8 +355,12 @@ def main() -> int:
     n_brand = customize_branding(brand, bundle_id)
     n_about = customize_about(about)
     n_ua = customize_user_agent(ua, ua_suffix)
+    n_cert = customize_ignore_cert_errors()
+    n_hsts = customize_disable_hsts()
+    n_ui = customize_hide_tls_ui()
     n_icons = customize_icons()
-    print(f'==> OK — branding:{n_brand} about:{n_about} user-agent:{n_ua} ícones:{n_icons}')
+    print(f'==> OK — branding:{n_brand} about:{n_about} user-agent:{n_ua} '
+          f'cert:{n_cert} hsts:{n_hsts} ui-tls:{n_ui} ícones:{n_icons}')
     return 0
 
 
