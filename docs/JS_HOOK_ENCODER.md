@@ -62,10 +62,62 @@ nome do tipo.
 | `Document` | `{"__t":"Document","url"}` |
 | `Window` | `{"__t":"Window","origin"}` |
 | `Event` | `{"__t":"Event","type","isTrusted","target":<Element breve>}` |
+| **Cripto** (chaves/certs) | ver seção [Criptografia](#criptografia-chaves-e-certificados) |
 
 > Corpos de `Request`/`Response`/`Blob` são *streams* e sua leitura é assíncrona:
 > por padrão só metadados (`bodyUsed`, `size`, `type`). Ler o conteúdo é opcional
 > e fica atrás de uma flag (clona + lê async, fora do caminho da chamada).
+
+## Criptografia (chaves e certificados)
+
+Alvo de pesquisa prioritário. Material criptográfico (chaves/certs) **ignora o
+cap de binário** — é pequeno e valioso, capturamos inteiro. Detecção em 3 frentes:
+
+### 1) Objetos nativos (Web Crypto)
+
+| Tipo | Payload |
+|---|---|
+| `CryptoKey` | `{"__t":"CryptoKey","keyType":"public\|private\|secret","alg":<algorithm>,"extractable":<bool>,"usages":[…]}` — `alg` traz, p/ RSA, `name/modulusLength/publicExponent/hash`; p/ EC, `name/namedCurve`. |
+| `CryptoKeyPair` | `{"__t":"CryptoKeyPair","publicKey":<CryptoKey>,"privateKey":<CryptoKey>}` |
+
+Se `extractable` e a flag `--hacker-js-hook-export-keys` estiver ligada, anexa
+`"export"` com o material: `subtle.exportKey("jwk"|"pkcs8"|"spki"|"raw")`
+(assíncrono, fora do caminho da chamada) → inclui os componentes privados.
+
+### 2) JWK (JsonWebKey)
+
+Objeto comum com campo `kty` → `{"__t":"JWK", …}` capturando **todos** os
+params, inclusive privados:
+- RSA (`kty:"RSA"`): `n,e` e, se privada, `d,p,q,dp,dq,qi`.
+- EC (`kty:"EC"`): `crv,x,y` e `d` (privada).
+- oct (`kty:"oct"`): `k`.
+Mais `alg,use,key_ops,kid`.
+
+### 3) PEM / DER / PKCS#12 (strings e binários)
+
+Camada de conteúdo aplicada **antes** da codificação genérica de string/binário:
+
+- **String PEM** (`-----BEGIN <X>-----…-----END <X>-----`):
+  `{"__t":"PEM","kind":"<CERTIFICATE\|PRIVATE KEY\|RSA PRIVATE KEY\|EC PRIVATE KEY\|PUBLIC KEY\|PKCS7\|…>","b64":"<corpo>","parsed":<ver abaixo\|null>}`.
+- **ArrayBuffer/TypedArray com ASN.1** (começa com `0x30` SEQUENCE):
+  `{"__t":"DER","guess":"certificate\|publicKey\|privateKey\|pkcs12\|unknown","b64":"<inteiro>","parsed":<…\|null>}`.
+
+**Parsing real (recomendado) via BoringSSL + `net/cert`** — já no tree:
+- **X.509** → `{"__t":"X509","subject","issuer","serial","notBefore","notAfter","sanDns":[…],"spkiAlg","keyBits","fpSha256"}`.
+- **PKCS#12** (`.p12`/`.pfx`) → `{"__t":"PKCS12","certs":[<X509>…],"hasPrivateKey":<bool>,"friendlyName"?}` (senha: tenta vazia; se cifrado, marca `"encrypted":true`).
+- **Chave RSA/EC** (PKCS#8/SPKI/PKCS#1) → `{"__t":"Key","alg":"RSA\|EC","bits":<n>,"private":<bool>,"params":{<n,e[,d,p,q…]\|crv,x,y[,d]>}}`.
+
+Sem o parser (fallback): mantém `b64`/PEM cru e `parsed:null`.
+
+### 4) Objetos de bibliotecas (forge, pkijs, jsrsasign…)
+
+Não há tipo nativo; heurística pelo nome do construtor/props
+(`Certificate`, `PrivateKey`, `RSAKey`, `pkcs12`, campos `modulus`/`exponent`…)
+→ tag `{"__t":"cryptoMaybe","ctor":"<nome>", …props relevantes}` (best-effort),
+caindo no fallback genérico quando não reconhecido.
+
+> ⚠️ Isto **extrai segredos** (chaves privadas, certs) que a página manipula.
+> É intencional e destinado SOMENTE a testes autorizados (ver docs/CUSTOM.md).
 
 ## Fallback (objeto desconhecido)
 

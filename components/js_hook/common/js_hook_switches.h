@@ -12,6 +12,9 @@ inline constexpr char kJsHookDb[] = "hacker-js-hook-db";
 // A configuração normal é por chrome://settings/hook (pref); esta flag força.
 inline constexpr char kJsHookAllow[] = "hacker-js-hook-allow";
 
+// Exporta o material de CryptoKeys extraíveis (exportKey, async). Off por padrão.
+inline constexpr char kJsHookExportKeys[] = "hacker-js-hook-export-keys";
+
 }  // namespace hacker_js_hook::switches
 
 #endif  // COMPONENTS_HACKER_JS_HOOK_COMMON_JS_HOOK_SWITCHES_H_
