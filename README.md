@@ -49,6 +49,10 @@ Em especial:
   sudo xcodebuild -license accept
   sudo xcodebuild -runFirstLaunch
 
+  # Xcode 26+ NÃO traz o toolchain Metal por padrão; o ANGLE/Metal do Chromium
+  # precisa do compilador `metal` (senão: "missing Metal Toolchain"):
+  sudo xcodebuild -downloadComponent MetalToolchain
+
   # Verifique (deve imprimir a versão, sem erro):
   xcodebuild -version
   ```
