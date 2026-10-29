@@ -1,0 +1,129 @@
+# JS Call Hook (#0009) — design
+
+Instrumentar **toda chamada de função JavaScript** em todos os contextos (frames
++ workers) e gravar num **SQLite** no working dir, com: (1) host da URL, (2) URL
+do script, (3) stacktrace, (4) todos os parâmetros, (5) retorno, (6) encode de
+objetos conhecidos.
+
+> Status: **design + scaffolding**. A instrumentação do V8 (estágio 2) é grande
+> e só pode ser validada num build real (hoje bloqueado — ver README/Xcode).
+
+## Decisões (confirmadas)
+
+- **Mecanismo = C (fork do V8).** Não há API pública para hook por função (o
+  `v8::Isolate::SetFunctionEntryHook` foi removido). Pega até `eval`/código
+  gerado. Instrumentação na **geração de bytecode** (não no trampolim em
+  assembly), por ser o ponto mais sustentável.
+- **Contextos = todos:** main frame, iframes (inclusive cross-origin), Dedicated/
+  Shared/Service Workers.
+
+## Arquitetura
+
+```
+  RENDERER / WORKER (V8)                         BROWSER PROCESS
+  ─────────────────────                          ───────────────
+  BytecodeGenerator (fork)                        JsHookRecorder impl
+    emite prólogo/epílogo  ──> Runtime intrinsic      │
+      %HackerBrowserTrace       (C++ no V8)           │ grava em lote
+        │ coleta: fn, args, ret, script, host, stack  ▼
+        ▼                                         SQLite (//sql)
+    Collector (nosso módulo no renderer)          <working dir>/hacker-js-hook.sqlite
+        │ serializa + encode (#6) + filtra host
+        ▼  Mojo (batch assíncrono)
+    ─────────────────────────────────────────────>  Record(batch)
+```
+
+- O **módulo** (nosso código) vive em `src/components/hacker_js_hook/` (overlay
+  feito pelo `customize.py` a partir de `components/js_hook/` deste repo).
+- O **upstream** é tocado só no mínimo: (a) 1–2 pontos no V8 (emitir as chamadas
+  ao intrinsic + registrar o `Runtime_HackerBrowserTrace`), (b) registro do
+  binding Mojo em cada tipo de contexto, (c) `deps` de GN. Todos via
+  `customize.py` com âncoras verificadas (idempotente, falha ruidosa no sync).
+
+## Estágio 1 — módulo, Mojo e SQLite (buildável/testável isolado)
+
+1. **`.mojom`**: interface renderer→browser.
+   ```
+   struct JsCallRecord {
+     int64 ts_ms;
+     string url_host;        // #1
+     string script_url;      // #2
+     string function_name;
+     int32  function_line;
+     string stacktrace;      // #3 (JSON de frames)
+     string args_json;       // #4 (+ #6)
+     string return_json;     // #5
+     string context_type;    // frame|iframe|dedicated|shared|service
+   };
+   interface JsHookRecorder { Record(array<JsCallRecord> batch); };
+   ```
+2. **Browser service** (`//sql`): abre o DB uma vez, cria o schema, grava em
+   lote numa thread própria (writes assíncronos, WAL).
+   ```sql
+   CREATE TABLE IF NOT EXISTS calls (
+     id INTEGER PRIMARY KEY,
+     ts INTEGER NOT NULL,
+     url_host TEXT, script_url TEXT,
+     function_name TEXT, function_line INTEGER,
+     stacktrace TEXT, args_json TEXT, return_json TEXT,
+     context_type TEXT
+   );
+   CREATE INDEX IF NOT EXISTS idx_calls_host ON calls(url_host);
+   CREATE INDEX IF NOT EXISTS idx_calls_script ON calls(script_url);
+   ```
+3. **Collector** (renderer): acumula e manda em lote; aplica a **allowlist** e o
+   **toggle**.
+
+> **Working dir:** o CWD do browser process. Num `.app` empacotado o CWD é `/`,
+> então o caminho final será configurável (flag `--hacker-js-hook-db=<path>` e,
+> por padrão, `<user-data-dir>/hacker-js-hook.sqlite`). A decidir no estágio 1.
+
+## Estágio 2 — instrumentação do V8 (o grande)
+
+- **Onde:** `v8/src/interpreter/bytecode-generator.cc` — no início do corpo de
+  cada `FunctionLiteral`, emitir uma chamada ao intrinsic passando a função e os
+  parâmetros; em cada ponto de `return` (e no fim implícito), emitir a chamada
+  de saída com o valor de retorno.
+- **Runtime intrinsic:** `Runtime_HackerBrowserTrace(...)` (`v8/src/runtime/`),
+  que repassa ao Collector via uma interface fina (um `v8::Isolate` data slot
+  aponta para o nosso objeto no embedder).
+- **Dados no C++:**
+  - args: lidos do frame/registradores da função.
+  - retorno: valor nos pontos de saída.
+  - nome/linha: `SharedFunctionInfo`.
+  - script URL: `Script::name`/`source_url`.
+  - host: do `ExecutionContext`/`SecurityOrigin` do embedder.
+  - stacktrace: `v8::StackTrace::CurrentStackTrace` (profundidade limitada).
+- **Guardas de performance (obrigatórias):**
+  - instrumentação só ativa se o host do contexto casar a **allowlist** (senão o
+    prólogo vira no-op barato ou nem é emitido);
+  - **toggle** global em runtime (flag + talvez `chrome://`/devtools);
+  - limites: profundidade de stack, tamanho/qtd de args serializados,
+    amostragem opcional.
+
+## #6 — encode de objetos conhecidos
+
+Serialização em envelope `{"__t":"<tipo>","v":<...>}`. Tipos tratados:
+`URL`, `Request`, `Response`, `Headers`, `FormData`, `URLSearchParams`, `Blob`/
+`File`, `ArrayBuffer`/`TypedArray`/`DataView` (base64 + metadados), `Date`,
+`RegExp`, `Map`/`Set`, `Error`, `Event`, `Node`/`Element` (seletor/outerHTML
+curto), `Promise` (estado). Primitivos: diretos. Objetos desconhecidos:
+structured-clone raso + nome da classe. Ciclos: marcados (`{"__t":"ref"}`).
+
+## Pontos de toque no upstream (resumo p/ customize.py #0009)
+
+| Arquivo | Mudança |
+|---|---|
+| `components/hacker_js_hook/*` | **novos** (overlay do nosso módulo) |
+| `v8/src/interpreter/bytecode-generator.cc` | emitir prólogo/epílogo |
+| `v8/src/runtime/runtime-*.{cc,h}` + `runtime.h` | `Runtime_HackerBrowserTrace` |
+| `*/BUILD.gn` (v8, components) | `deps` do módulo |
+| registro do binding Mojo (renderer + cada worker) | expor `JsHookRecorder` |
+
+## Riscos / abertos
+
+- Perf/volume (mitigado por allowlist+toggle, mas ainda caro).
+- Service Workers: ciclo de vida e binding próprios.
+- `eval`/`new Function`: cobertos (é no bytecode-gen), mas inflam o volume.
+- Merge a cada `make sync`: é a customização mais frágil — manter os âncoras do
+  `customize.py` revisados a cada atualização do Chromium/V8.

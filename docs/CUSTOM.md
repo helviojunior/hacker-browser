@@ -51,6 +51,7 @@ o script edita o fonte lendo os insumos da raiz, e **falha ruidosamente** se um
 | 0006 | UI | Remover das configurações as opções de certificado digital e TLS | — | `…/privacy_page/security/security_page.{css,html.ts}` | `customize.py` — CSS `display:none` nos IDs |
 | 0007 | Ícones | Ícones do app/.exe/janela/Sobre gerados da `logo.png` | `assets/logo/logo.png` | `chrome/app/theme/{chromium,default_100_percent,default_200_percent}/…` | `packaging/icons.py` (20 arquivos) |
 | 0008 | NTP | New Tab Page customizada (hero com imagem de fundo) | `assets/images/background_image.png` + `packaging/newtab/newtab.template.html` | `chrome/browser/ui/webui/new_tab_page/new_tab_page_ui.cc` | `customize.py` — request filter + CSP na data source |
+| 0009 | Instrumentação | Hook de TODA chamada JS → SQLite (host, script, stack, args, retorno) | `components/js_hook/` | `v8/…bytecode-generator.cc` + runtime + Mojo + `components/hacker_js_hook/` | **Em design/estágios** — ver [JS_HOOK.md](JS_HOOK.md) |
 
 <!--
 Modelo de linha:
