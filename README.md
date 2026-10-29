@@ -51,8 +51,16 @@ Em especial:
   sudo xcodebuild -runFirstLaunch
 
   # Xcode 26+ NÃO traz o toolchain Metal por padrão; o ANGLE/Metal do Chromium
-  # precisa do compilador `metal` (senão: "missing Metal Toolchain"):
-  sudo xcodebuild -downloadComponent MetalToolchain
+  # precisa do compilador `metal` (senão: "missing Metal Toolchain").
+  # IMPORTANTE: baixe SEM sudo — com sudo ele vai para o home do root
+  # (/var/root) e o build, que roda como você, não consegue montá-lo
+  # ("Failed to remount ... permission to view it").
+  xcodebuild -downloadComponent MetalToolchain
+  xcrun metal --version        # deve imprimir a versão, sem erro
+  # Se já baixou com sudo antes, limpe o resíduo do root e rebaixe sem sudo:
+  #   sudo rm -rf /var/root/Library/Developer/DVTDownloads
+  #   xcodebuild -downloadComponent MetalToolchain
+  # Se persistir "Failed to remount", reinicie o Mac e repita.
 
   # Verifique (deve imprimir a versão, sem erro):
   xcodebuild -version
