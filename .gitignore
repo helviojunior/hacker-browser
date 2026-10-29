@@ -81,10 +81,8 @@ $RECYCLE.BIN/
 /dist/*
 !/dist/.gitkeep
 /out/
-
-# Logo gerado/baixado (mantém só o .gitkeep)
-/assets/logo/*
-!/assets/logo/.gitkeep
+# Gerados (prévias, arte temporária)
+/.cache/
 
 # Python
 __pycache__/
