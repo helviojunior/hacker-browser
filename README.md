@@ -53,6 +53,14 @@ Em especial:
   xcodebuild -version
   ```
 
+  **Macs Intel (x86_64):** o **Xcode 27+ é só Apple Silicon** (`xcodebuild` dá
+  `Bad CPU type in executable`). Use o **Xcode 26.6** (último universal) — o
+  Chromium 159 já seleciona o SDK universal (26.5) quando o Xcode é < 27:
+
+  ```sh
+  xcodes install 26.6 && xcodes select 26.6
+  ```
+
 - **Todos os SOs**: Python 3, Git e ~100 GB livres para o checkout + build.
   O `depot_tools` é baixado pelo `make bootstrap` (não precisa instalar à parte).
 
