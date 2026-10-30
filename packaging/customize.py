@@ -18,6 +18,8 @@ vez de produzir um build sem as customizações. Pule com SKIP_CUSTOMIZE=1.
 Decisão do UA (docs/CUSTOM.md #0003): {VERSION} -> versão REAL do Chromium, e
 no fim do UA entra o sufixo do produto "<Token>/<versão do VERSION>".
 """
+from __future__ import annotations  # 'X | None' em anotações sob Python 3.9
+
 import os
 import re
 import sys
@@ -115,6 +117,18 @@ JS_HOOK_CFG_MB = '// >>> HACKER_BROWSER_JS_HOOK_CFG (docs/CUSTOM.md #0009)'
 JS_HOOK_CFG_ME = '// <<< HACKER_BROWSER_JS_HOOK_CFG'
 JS_HOOK_INIT_MB = '// >>> HACKER_BROWSER_JS_HOOK_INIT (docs/CUSTOM.md #0009)'
 JS_HOOK_INIT_ME = '// <<< HACKER_BROWSER_JS_HOOK_INIT'
+
+# #0009 estágio 1b — página chrome://settings/hook
+SETTINGS_DIR = SRC / 'chrome' / 'browser' / 'resources' / 'settings'
+SETTINGS_HOOK_SRC = JS_HOOK_SRC_DIR / 'settings'
+ROUTE_TS = SETTINGS_DIR / 'route.ts'
+ROUTER_TS = SETTINGS_DIR / 'router.ts'
+SETTINGS_MENU_HTML = SETTINGS_DIR / 'settings_menu' / 'settings_menu.html.ts'
+SETTINGS_MAIN_HTML = SETTINGS_DIR / 'settings_main' / 'settings_main.html.ts'
+SETTINGS_MAIN_TS = SETTINGS_DIR / 'settings_main' / 'settings_main.ts'
+SETTINGS_BUILD = SETTINGS_DIR / 'BUILD.gn'
+SETTINGS_STRINGS_PROVIDER = (SRC / 'chrome' / 'browser' / 'ui' / 'webui'
+                             / 'settings' / 'settings_localized_strings_provider.cc')
 
 
 class CustomizeError(RuntimeError):
@@ -268,11 +282,28 @@ def customize_product_name(brand: str) -> int:
         grd = re.sub(
             r'(<message name="' + ids + r'"[^>]*>\s*)Chromium(\s*</message>)',
             r'\g<1>' + brand + r'\g<2>', grd)
-    # Telas de boas-vindas / primeiro uso.
-    grd = grd.replace('Welcome to Chromium', f'Welcome to {brand}')
     if grd != orig:
         STRINGS_GRD.write_text(grd, encoding='utf-8')
         changes += 1
+
+    # Strings de MARCA literais: a maioria da UI de primeiro uso/FRE/perfis usa
+    # "Chromium" cru nos arquivos de branding (chromium_strings.grd e
+    # settings_chromium_strings.grdp), não o placeholder. Troca "Chromium" ->
+    # BRAND preservando: o nome do SO (ChromiumOS / Chromium OS), os créditos do
+    # projeto (Chromium Authors / Projects / open source / Embedded). Idempotente
+    # (após a troca não sobra "Chromium" fora das exceções).
+    brand_re = re.compile(
+        r'Chromium(?!OS)(?! OS\b)(?! Authors)(?! Projects?)'
+        r'(?! open source)(?! Embedded)(?!<)')
+    for path in (STRINGS_GRD,
+                 SRC / 'chrome' / 'app' / 'settings_chromium_strings.grdp'):
+        if not path.is_file():
+            continue
+        t = path.read_text(encoding='utf-8')
+        nt = brand_re.sub(brand, t)
+        if nt != t:
+            path.write_text(nt, encoding='utf-8')
+            changes += 1
 
     # Tagline do primeiro uso (IDS_FRE_WELCOME_TITLE) — algo inspirador.
     if PROFILES_GRDP.is_file():
@@ -669,6 +700,9 @@ def customize_js_hook() -> int:
     # (9) collector no Blink + propagação de config (prefs -> switches).
     changes += _js_hook_collector()
 
+    # (10) página chrome://settings/hook (estágio 1b).
+    changes += _js_hook_settings()
+
     return changes
 
 
@@ -928,6 +962,138 @@ def _js_hook_v8() -> int:
         V8_BYTECODE_GEN.write_text(bc, encoding='utf-8')
         changes += 1
 
+    return changes
+
+
+def _insert_after_text(path: Path, anchor: str, insert: str, guard: str) -> int:
+    """Insere `insert` logo após `anchor`. Idempotente: no-op se `guard` já
+    está no arquivo. Falha ruidosa se a âncora sumiu."""
+    text = path.read_text(encoding='utf-8')
+    if guard in text:
+        return 0
+    if anchor not in text:
+        raise CustomizeError(f'{path}: âncora não encontrada (settings/hook)')
+    path.write_text(text.replace(anchor, anchor + insert, 1), encoding='utf-8')
+    return 1
+
+
+_HOOK_ROUTE_ANCHOR = """    r.PERFORMANCE = r.BASIC.createSection(
+        '/performance', 'performance',
+        loadTimeData.getString('performancePageTitle'));
+  }"""
+_HOOK_ROUTE_INSERT = """
+
+  r.HOOK = r.BASIC.createSection(
+      '/hook', 'hook', loadTimeData.getString('hookPageTitle'));"""
+
+_HOOK_MENU_ANCHOR = """        <a role="menuitem" id="performance" href="/performance"
+            class="cr-nav-menu-item"
+            ?hidden="${this.shouldHideMenuItem_(this.pageVisibility_?.performance)}">
+          <cr-icon icon="settings:speed"></cr-icon>
+          <span class="menu-label">$i18n{performancePageTitle}</span>
+          <cr-ripple></cr-ripple>
+        </a>"""
+_HOOK_MENU_INSERT = """
+
+        <a role="menuitem" id="hook" href="/hook" class="cr-nav-menu-item">
+          <cr-icon icon="settings:security"></cr-icon>
+          <span class="menu-label">$i18n{hookPageTitle}</span>
+          <cr-ripple></cr-ripple>
+        </a>"""
+
+_HOOK_VIEW_ANCHOR = """  ${cache(this.showPage_(this.pageVisibility_?.performance) ? html`
+    <div slot="view" id="performance">
+      ${cache(this.renderPlugin_(this.routes_.PERFORMANCE) ? html`
+        <settings-performance-page-index ?in-search-mode="${this.inSearchMode_}">
+        </settings-performance-page-index>
+      ` : '')}
+    </div>
+  ` : '')}"""
+_HOOK_VIEW_INSERT = """
+
+  <div slot="view" id="hook">
+    ${cache(this.renderPlugin_(this.routes_.HOOK) ? html`
+      <settings-hook-page ?in-search-mode="${this.inSearchMode_}">
+      </settings-hook-page>
+    ` : '')}
+  </div>"""
+
+_HOOK_STRINGS_DEF = """void AddHookStrings(content::WebUIDataSource* html_source) {
+  // Hacker Browser (#0009) — strings de chrome://settings/hook (literais p/
+  // não tocar o .grd; o lookup de $i18n{...}/loadTimeData é o mesmo).
+  html_source->AddString("hookPageTitle", u"Hook");
+  html_source->AddString("hookEnabledLabel", u"Monitor JavaScript calls");
+  html_source->AddString(
+      "hookEnabledSubLabel",
+      u"Record every JS function call from the URLs below to a local SQLite "
+      u"database (~/hacker-js-hook.sqlite).");
+  html_source->AddString("hookUrlsLabel", u"Monitored URL patterns");
+  html_source->AddString(
+      "hookUrlsSubLabel",
+      u"Only pages whose host matches a pattern are instrumented "
+      u"(e.g. *.target.com).");
+  html_source->AddString("hookAddUrlPlaceholder", u"*.target.com");
+  html_source->AddString("hookAddUrlButton", u"Add");
+  html_source->AddString("hookRemoveUrl", u"Remove");
+  html_source->AddString("hookExportKeysLabel", u"Export key material");
+  html_source->AddString(
+      "hookExportKeysWarning",
+      u"Also capture private keys and certificates the page handles. Secrets "
+      u"are written to disk unencrypted. Authorized testing only.");
+}
+
+"""
+
+
+def _js_hook_settings() -> int:
+    changes = 0
+    # (a) copia a página (3 arquivos) para settings/hook_page/.
+    for fn in ('hook_page.ts', 'hook_page.html.ts', 'hook_page.css'):
+        src_f = SETTINGS_HOOK_SRC / fn
+        dst_f = SETTINGS_DIR / 'hook_page' / fn
+        if not src_f.is_file():
+            raise CustomizeError(f'página do hook ausente: {src_f}')
+        data = src_f.read_bytes()
+        if not dst_f.is_file() or dst_f.read_bytes() != data:
+            dst_f.parent.mkdir(parents=True, exist_ok=True)
+            dst_f.write_bytes(data)
+            changes += 1
+
+    # (b) rota + interface.
+    changes += _insert_after_text(ROUTE_TS, _HOOK_ROUTE_ANCHOR,
+                                  _HOOK_ROUTE_INSERT, 'r.HOOK =')
+    changes += _insert_after_text(ROUTER_TS, '  PERFORMANCE: Route;\n',
+                                  '  HOOK: Route;\n', 'HOOK: Route;')
+    # (c) item no menu lateral.
+    changes += _insert_after_text(SETTINGS_MENU_HTML, _HOOK_MENU_ANCHOR,
+                                  _HOOK_MENU_INSERT, 'id="hook"')
+    # (d) view no container principal (o id "hook" DEVE casar a section).
+    changes += _insert_after_text(SETTINGS_MAIN_HTML, _HOOK_VIEW_ANCHOR,
+                                  _HOOK_VIEW_INSERT, 'id="hook"')
+    # (e) import do elemento (define o custom element).
+    changes += _insert_after_text(
+        SETTINGS_MAIN_TS,
+        "import '../performance_page/performance_page_index.js';\n",
+        "import '../hook_page/hook_page.js';\n", 'hook_page/hook_page.js')
+    # (f) BUILD.gn: ts_files + css_files.
+    changes += _insert_after_text(
+        SETTINGS_BUILD, '    "downloads_page/downloads_page.ts",\n',
+        '    "hook_page/hook_page.html.ts",\n    "hook_page/hook_page.ts",\n',
+        'hook_page/hook_page.ts"')
+    changes += _insert_after_text(
+        SETTINGS_BUILD, '    "downloads_page/downloads_page.css",\n',
+        '    "hook_page/hook_page.css",\n', 'hook_page/hook_page.css"')
+    # (g) strings (C++): define AddHookStrings e chama no agregador.
+    sp = SETTINGS_STRINGS_PROVIDER.read_text(encoding='utf-8')
+    if 'AddHookStrings' not in sp:
+        def_anchor = 'void AddDownloadsStrings(content::WebUIDataSource* html_source) {'
+        if def_anchor not in sp:
+            raise CustomizeError(f'{SETTINGS_STRINGS_PROVIDER}: âncora AddDownloadsStrings não encontrada')
+        sp = sp.replace(def_anchor, _HOOK_STRINGS_DEF + def_anchor, 1)
+        call_anchor = '  AddDownloadsStrings(html_source);\n'
+        sp = sp.replace(call_anchor, call_anchor + '  AddHookStrings(html_source);\n', 1)
+        SETTINGS_STRINGS_PROVIDER.write_text(sp, encoding='utf-8')
+        changes += 1
     return changes
 
 

@@ -1,0 +1,102 @@
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+/**
+ * @fileoverview Hacker Browser (#0009) — 'settings-hook-page': a página de
+ * chrome://settings/hook. Liga/desliga o hook de chamadas JS, gerencia a lista
+ * de padrões de URL monitorados e o toggle de exportar material de chaves.
+ * Overlay para chrome/browser/resources/settings/hook_page/ (customize.py).
+ */
+import 'chrome://resources/cr_elements/cr_button/cr_button.js';
+import 'chrome://resources/cr_elements/cr_input/cr_input.js';
+import 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
+import '../controls/settings_toggle_button.js';
+import '../settings_page/settings_section.js';
+
+import {WebUiListenerMixinLit} from 'chrome://resources/cr_elements/web_ui_listener_mixin_lit.js';
+import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+
+import {getSearchManager} from '../search_settings.js';
+import {PrefService, PrefServiceObserverMixinLit} from '../settings.js';
+import type {SettingsPlugin} from '../settings_main/settings_plugin.js';
+
+import {getCss} from './hook_page.css.js';
+import {getHtml} from './hook_page.html.js';
+
+const MONITORED_URLS_PREF = 'hacker_browser.js_hook.monitored_urls';
+
+const SettingsHookPageElementBase =
+    PrefServiceObserverMixinLit(WebUiListenerMixinLit(CrLitElement));
+
+export class SettingsHookPageElement extends SettingsHookPageElementBase
+    implements SettingsPlugin {
+  static get is() {
+    return 'settings-hook-page';
+  }
+
+  static override get styles() {
+    return getCss();
+  }
+
+  override render() {
+    return getHtml.bind(this)();
+  }
+
+  static override get properties() {
+    return {
+      urls_: {type: Array},
+      newUrl_: {type: String},
+    };
+  }
+
+  protected accessor urls_: string[] = [];
+  protected accessor newUrl_: string = '';
+
+  override connectedCallback() {
+    super.connectedCallback();
+    this.mirrorPref(MONITORED_URLS_PREF, 'urls_');
+  }
+
+  protected onNewUrlValueChanged_(e: CustomEvent<{value: string}>) {
+    this.newUrl_ = e.detail.value;
+  }
+
+  protected onNewUrlKeydown_(e: KeyboardEvent) {
+    if (e.key === 'Enter') {
+      this.onAddUrlClick_();
+    }
+  }
+
+  protected onAddUrlClick_() {
+    const value = this.newUrl_.trim();
+    if (!value) {
+      return;
+    }
+    PrefService.getInstance().appendPrefListItem(MONITORED_URLS_PREF, value);
+    this.newUrl_ = '';
+  }
+
+  protected onRemoveUrlClick_(e: Event) {
+    const index =
+        Number((e.currentTarget as HTMLElement).dataset['index']);
+    const current =
+        PrefService.getInstance().getPref<string[]>(MONITORED_URLS_PREF).value;
+    PrefService.getInstance().setPrefValue(
+        MONITORED_URLS_PREF, current.filter((_, i) => i !== index));
+  }
+
+  // SettingsPlugin implementation
+  async searchContents(query: string) {
+    const searchRequest = await getSearchManager().search(query, this);
+    return searchRequest.getSearchResult();
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'settings-hook-page': SettingsHookPageElement;
+  }
+}
+
+customElements.define(SettingsHookPageElement.is, SettingsHookPageElement);
