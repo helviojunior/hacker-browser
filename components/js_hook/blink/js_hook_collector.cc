@@ -22,6 +22,7 @@
 #include "v8/include/v8-hackerbrowser.h"
 #include "v8/include/v8-isolate.h"
 #include "v8/include/v8-local-handle.h"
+#include "v8/include/v8-object.h"
 #include "v8/include/v8-primitive.h"
 
 namespace blink {
@@ -33,6 +34,7 @@ namespace {
 bool g_config_loaded = false;
 bool g_export_keys = false;
 std::vector<std::string>* g_allow = nullptr;
+std::vector<std::string>* g_exclude = nullptr;  // exclusion-list (#0009)
 
 void LoadConfig() {
   if (g_config_loaded) {
@@ -47,6 +49,13 @@ void LoadConfig() {
   for (const auto& p : base::SplitString(patterns, ",", base::TRIM_WHITESPACE,
                                          base::SPLIT_WANT_NONEMPTY)) {
     g_allow->push_back(p);
+  }
+  g_exclude = new std::vector<std::string>();
+  std::string excl =
+      cl->GetSwitchValueASCII(hacker_js_hook::switches::kJsHookExclude);
+  for (const auto& p : base::SplitString(excl, ",", base::TRIM_WHITESPACE,
+                                         base::SPLIT_WANT_NONEMPTY)) {
+    g_exclude->push_back(p);
   }
 }
 
@@ -69,6 +78,60 @@ std::string Utf8(v8::Isolate* isolate, v8::Local<v8::Value> v) {
   }
   v8::String::Utf8Value value(isolate, v);
   return *value ? std::string(*value, value.length()) : std::string();
+}
+
+// Nome da classe (constructor) de um objeto JS. Vazio p/ não-objetos
+// (primitivos, null, undefined). É o que a exclusion-list casa (HTMLMetaElement,
+// CSSStyleDeclaration, ...).
+std::string ClassNameOf(v8::Isolate* isolate, v8::Local<v8::Value> v) {
+  if (v.IsEmpty() || !v->IsObject()) {
+    return std::string();
+  }
+  return Utf8(isolate, v.As<v8::Object>()->GetConstructorName());
+}
+
+bool NameExcluded(const std::string& name) {
+  if (name.empty()) {
+    return false;
+  }
+  for (const std::string& pat : *g_exclude) {
+    if (base::MatchPattern(name, pat)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// true => descarta a chamada (não grava). Casa a exclusion-list contra o nome
+// da função e contra a classe (ctor) do receiver + argumentos (entrada) ou do
+// valor de retorno (saída). Como o ruído de DOM/render opera SOBRE ou RETORNA
+// objetos DOM, isso pega as duas metades (entrada e retorno) sem estado.
+bool ShouldExclude(v8::Isolate* isolate,
+                   bool is_return,
+                   const std::string& function_name,
+                   v8::Local<v8::Value> value,
+                   v8::Local<v8::Value>* argv,
+                   int argc) {
+  LoadConfig();
+  if (g_exclude->empty()) {
+    return false;
+  }
+  if (NameExcluded(function_name)) {
+    return true;
+  }
+  if (NameExcluded(ClassNameOf(isolate, value))) {
+    return true;
+  }
+  if (!is_return && argv && argc > 0) {
+    // SAFETY: o V8 passa argv com `argc` elementos válidos.
+    auto args = UNSAFE_BUFFERS(base::span(argv, static_cast<size_t>(argc)));
+    for (const v8::Local<v8::Value>& a : args) {
+      if (NameExcluded(ClassNameOf(isolate, a))) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 void TraceCallback(v8::Isolate* isolate,
@@ -148,6 +211,11 @@ void JsHookCollector::Record(bool is_return,
     script_url = Utf8(isolate, frame->GetScriptNameOrSourceURL());
     function_name = Utf8(isolate, frame->GetFunctionName());
     function_line = frame->GetLineNumber();
+  }
+
+  // Exclusion-list: pula ruído de render HTML / DOM / CSSOM / eventos.
+  if (ShouldExclude(isolate, is_return, function_name, value, argv, argc)) {
+    return;
   }
 
   hacker_js_hook::EncodeOptions opts;

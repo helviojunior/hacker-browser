@@ -45,6 +45,35 @@ export function getHtml(this: SettingsHookPageElement) {
     </div>
   `)}
 
+  <div class="cr-row hr">
+    <div class="flex cr-padded-text">
+      <div aria-hidden="true">$i18n{hookExcludeLabel}</div>
+      <div class="secondary">$i18n{hookExcludeSubLabel}</div>
+    </div>
+  </div>
+  <div class="cr-row continuation">
+    <cr-input id="hbExcludeInput" class="flex"
+        placeholder="$i18n{hookAddExcludePlaceholder}"
+        .value="${this.newExcluded_}"
+        @value-changed="${this.onNewExcludedValueChanged_}"
+        @keydown="${this.onNewExcludedKeydown_}">
+    </cr-input>
+    <div class="separator"></div>
+    <cr-button @click="${this.onAddExcludedClick_}">
+      $i18n{hookAddUrlButton}
+    </cr-button>
+  </div>
+  ${this.excluded_.map((cls, index) => html`
+    <div class="cr-row continuation">
+      <div class="flex url-item">${cls}</div>
+      <div class="separator"></div>
+      <cr-icon-button iron-icon="cr:delete" data-index="${index}"
+          title="$i18n{hookRemoveUrl}"
+          @click="${this.onRemoveExcludedClick_}">
+      </cr-icon-button>
+    </div>
+  `)}
+
   <settings-toggle-button
       class="hr"
       pref-key="hacker_browser.js_hook.export_keys"

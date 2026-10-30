@@ -55,6 +55,10 @@ PNG_TARGETS = [
     ('default_100_percent/chromium/linux/product_logo_32.png', 32),
     ('default_200_percent/chromium/product_logo_16.png', 32),
     ('default_200_percent/chromium/product_logo_32.png', 64),
+    # Favicon da aba da New Tab Page (IDR_NTP_FAVICON). É a logo colorida do
+    # produto em tamanho de favicon — some do chrome://newtab se não trocarmos.
+    ('default_100_percent/common/favicon_ntp.png', 16),
+    ('default_200_percent/common/favicon_ntp.png', 32),
 ]
 MONO_TARGETS = [('chromium/product_logo_22_mono.png', 22)]
 ICNS_TARGET = 'chromium/mac/app.icns'

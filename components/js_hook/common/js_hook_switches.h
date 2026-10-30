@@ -15,6 +15,11 @@ inline constexpr char kJsHookAllow[] = "hacker-js-hook-allow";
 // Exporta o material de CryptoKeys extraíveis (exportKey, async). Off por padrão.
 inline constexpr char kJsHookExportKeys[] = "hacker-js-hook-export-keys";
 
+// Exclusion-list: padrões de classe/função separados por vírgula que NÃO são
+// monitorados (ex.: "HTML*Element,CSS*,*Event"). Empurrado pelo browser a
+// partir da pref kExcludedClasses de chrome://settings/hook.
+inline constexpr char kJsHookExclude[] = "hacker-js-hook-exclude";
+
 }  // namespace hacker_js_hook::switches
 
 #endif  // COMPONENTS_HACKER_JS_HOOK_COMMON_JS_HOOK_SWITCHES_H_

@@ -149,6 +149,8 @@ EXT_CONSTANTS_H = SRC / 'chrome' / 'common' / 'extensions' / 'extension_constant
 COMPONENT_ALLOWLIST_CC = (SRC / 'chrome' / 'browser' / 'extensions'
                           / 'component_extensions_allowlist' / 'allowlist.cc')
 EXTENSION_PREFS_CC = SRC / 'extensions' / 'browser' / 'extension_prefs.cc'
+PREF_NAMES_H = SRC / 'extensions' / 'browser' / 'pref_names.h'
+UI_UTIL_CC = SRC / 'extensions' / 'browser' / 'ui_util.cc'
 
 
 class CustomizeError(RuntimeError):
@@ -853,6 +855,15 @@ def _js_hook_cfg_block() -> str:
         '    if (prefs->GetBoolean(hacker_js_hook::prefs::kExportKeys)) {\n'
         '      command_line->AppendSwitch(hacker_js_hook::switches::kJsHookExportKeys);\n'
         '    }\n'
+        '    std::vector<std::string> hb_excl;\n'
+        '    for (const base::Value& hb_v :\n'
+        '         prefs->GetList(hacker_js_hook::prefs::kExcludedClasses)) {\n'
+        '      if (hb_v.is_string()) hb_excl.push_back(hb_v.GetString());\n'
+        '    }\n'
+        '    if (!hb_excl.empty()) {\n'
+        '      command_line->AppendSwitchASCII(hacker_js_hook::switches::kJsHookExclude,\n'
+        '                                      base::JoinString(hb_excl, ","));\n'
+        '    }\n'
         '    // Liga a emissão no V8 sem sobrescrever um --js-flags já presente.\n'
         '    std::string hb_js =\n'
         '        command_line->GetSwitchValueASCII(blink::switches::kJavaScriptFlags);\n'
@@ -1111,6 +1122,14 @@ _HOOK_STRINGS_DEF = """void AddHookStrings(content::WebUIDataSource* html_source
   html_source->AddString("hookAddUrlPlaceholder", u"*.target.com");
   html_source->AddString("hookAddUrlButton", u"Add");
   html_source->AddString("hookRemoveUrl", u"Remove");
+  html_source->AddString("hookExcludeLabel", u"Excluded classes / functions");
+  html_source->AddString(
+      "hookExcludeSubLabel",
+      u"Calls whose class (receiver, argument or return value) or function "
+      u"name matches a pattern are NOT recorded. Wildcards allowed "
+      u"(e.g. HTML*Element, CSS*, *Event). Pre-filled with HTML/DOM render "
+      u"noise.");
+  html_source->AddString("hookAddExcludePlaceholder", u"HTML*Element");
   html_source->AddString("hookExportKeysLabel", u"Export key material");
   html_source->AddString(
       "hookExportKeysWarning",
@@ -1187,6 +1206,8 @@ def _js_hook_settings() -> int:
             '  (*s_allowlist)[hacker_js_hook::prefs::kEnabled] =\n'
             '      settings_api::PrefType::kBoolean;\n'
             '  (*s_allowlist)[hacker_js_hook::prefs::kMonitoredUrls] =\n'
+            '      settings_api::PrefType::kList;\n'
+            '  (*s_allowlist)[hacker_js_hook::prefs::kExcludedClasses] =\n'
             '      settings_api::PrefType::kList;\n'
             '  (*s_allowlist)[hacker_js_hook::prefs::kExportKeys] =\n'
             '      settings_api::PrefType::kBoolean;\n'
@@ -1273,17 +1294,39 @@ def customize_proxy_extension() -> int:
         COMPONENT_LOADER_H.write_text(clh, encoding='utf-8')
         changes += 1
 
-    # (6) component_loader.cc: define e chama (sempre adiciona, sem gate).
+    # (6) component_loader.cc: define e chama. Além de registrar a extensão,
+    #     SEMEIA o pin no toolbar (o ToolbarActionsModel lê só o user store da
+    #     pref kPinnedExtensions — o default registrado é ignorado), uma única
+    #     vez, com marcador booleano p/ permitir opt-out (unpin do usuário).
     clc = COMPONENT_LOADER_CC.read_text(encoding='utf-8')
     orig_clc = clc
     if 'ComponentLoader::AddHackerProxyExtension' not in clc:
-        clc = clc.replace(
-            'void ComponentLoader::AddGlicExtension() {\n',
+        body = (
             'void ComponentLoader::AddHackerProxyExtension() {\n'
             '  Add(IDR_HACKER_PROXY_MANIFEST,\n'
             '      base::FilePath(FILE_PATH_LITERAL("hacker_proxy")));\n'
-            '}\n\n'
-            'void ComponentLoader::AddGlicExtension() {\n', 1)
+            '  // Pin no toolbar por padrão (opt-out). O ToolbarActionsModel lê\n'
+            '  // SOMENTE o user store da pref kPinnedExtensions (GetUserPrefValue\n'
+            '  // ignora o default), então semeamos o ID uma única vez. Um\n'
+            '  // marcador booleano evita re-pinar se o usuário desafixar depois.\n'
+            '  PrefService* prefs = profile_ ? profile_->GetPrefs() : nullptr;\n'
+            '  if (prefs && !prefs->GetBoolean(pref_names::kHackerProxyPinSeeded)) {\n'
+            '    ScopedListPrefUpdate update(prefs, pref_names::kPinnedExtensions);\n'
+            '    auto& pinned = update.Get();\n'
+            '    const base::Value id(extension_misc::kHackerProxyExtensionId);\n'
+            '    if (std::ranges::find(pinned, id) == pinned.end()) {\n'
+            '      pinned.Append(extension_misc::kHackerProxyExtensionId);\n'
+            '    }\n'
+            '    prefs->SetBoolean(pref_names::kHackerProxyPinSeeded, true);\n'
+            '  }\n'
+            '}\n\n')
+        clc = clc.replace(
+            'void ComponentLoader::AddGlicExtension() {\n',
+            body + 'void ComponentLoader::AddGlicExtension() {\n', 1)
+        clc = _ensure_include(clc, '#include <algorithm>', COMPONENT_LOADER_CC)
+        clc = _ensure_include(
+            clc, '#include "components/prefs/scoped_user_pref_update.h"',
+            COMPONENT_LOADER_CC)
     if 'AddHackerProxyExtension();' not in clc:
         clc = clc.replace('  AddGlicExtension();\n',
                           '  AddGlicExtension();\n  AddHackerProxyExtension();\n', 1)
@@ -1291,25 +1334,67 @@ def customize_proxy_extension() -> int:
         COMPONENT_LOADER_CC.write_text(clc, encoding='utf-8')
         changes += 1
 
-    # (7) pin por padrão: default da pref kPinnedExtensions com o ID (literal —
-    #     extensions/browser não pode incluir chrome/common). Unpin do usuário
-    #     sobrescreve o default, então "pin por padrão" com opt-out.
+    # (7) pref_names.h: constante do marcador one-time do pin (kHackerProxyPinSeeded).
+    pn = PREF_NAMES_H.read_text(encoding='utf-8')
+    if 'kHackerProxyPinSeeded' not in pn:
+        anchor = ('inline constexpr char kPinnedExtensions[] = '
+                  '"extensions.pinned_extensions";\n')
+        if anchor not in pn:
+            raise CustomizeError(f'{PREF_NAMES_H}: âncora kPinnedExtensions não encontrada')
+        pn = pn.replace(
+            anchor,
+            anchor +
+            '\n// Hacker Browser (#0010): marca que o pin inicial da extensão de '
+            'proxy\n// embutida já foi semeado no user store (o toolbar ignora o '
+            'default da\n// pref de pin, então semeamos uma vez). "Pin por padrão" '
+            'com opt-out.\n'
+            'inline constexpr char kHackerProxyPinSeeded[] =\n'
+            '    "extensions.hacker_proxy_pin_seeded";\n', 1)
+        PREF_NAMES_H.write_text(pn, encoding='utf-8')
+        changes += 1
+
+    # (8) extension_prefs.cc: registra a pref booleana do marcador (default false).
+    #     (O pin em si é semeado no component_loader — o default da pref de pin é
+    #     ignorado pelo ToolbarActionsModel.)
     ep = EXTENSION_PREFS_CC.read_text(encoding='utf-8')
-    if PROXY_EXT_ID not in ep:
+    if 'kHackerProxyPinSeeded' not in ep:
         anchor = ('  registry->RegisterListPref(pref_names::kPinnedExtensions,\n'
                   '                             user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);\n')
         if anchor not in ep:
             raise CustomizeError(f'{EXTENSION_PREFS_CC}: âncora kPinnedExtensions não encontrada')
-        repl = ('  {\n'
-                '    base::ListValue hb_pinned;  // Hacker Browser (#0010)\n'
-                f'    hb_pinned.Append("{PROXY_EXT_ID}");\n'
-                '    registry->RegisterListPref(\n'
-                '        pref_names::kPinnedExtensions, std::move(hb_pinned),\n'
-                '        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);\n'
-                '  }\n')
-        ep = ep.replace(anchor, repl, 1)
-        ep = _ensure_include(ep, '#include "base/values.h"', EXTENSION_PREFS_CC)
+        ep = ep.replace(
+            anchor,
+            anchor +
+            '  // Hacker Browser (#0010): marca one-time do pin inicial da '
+            'extensão de proxy.\n'
+            '  registry->RegisterBooleanPref(pref_names::kHackerProxyPinSeeded, '
+            'false);\n', 1)
         EXTENSION_PREFS_CC.write_text(ep, encoding='utf-8')
+        changes += 1
+
+    # (9) ui_util.cc: expõe o component extension da proxy na lista
+    #     chrome://extensions (por padrão component extensions ficam ocultos).
+    #     Apenas o NOSSO ID — os demais internos do Chrome continuam ocultos.
+    uu = UI_UTIL_CC.read_text(encoding='utf-8')
+    if PROXY_EXT_ID not in uu:
+        anchor = ('bool ShouldDisplayInExtensionSettings(const Extension& extension) {\n'
+                  '  return ShouldDisplayInExtensionSettings(extension.GetType(),\n'
+                  '                                          extension.location());\n'
+                  '}\n')
+        if anchor not in uu:
+            raise CustomizeError(f'{UI_UTIL_CC}: âncora ShouldDisplayInExtensionSettings não encontrada')
+        repl = ('bool ShouldDisplayInExtensionSettings(const Extension& extension) {\n'
+                '  // Hacker Browser (#0010): a extensão de proxy embutida é um\n'
+                '  // component extension (oculto por padrão da lista), mas queremos\n'
+                '  // que apareça em chrome://extensions. Expomos APENAS esse ID.\n'
+                f'  if (extension.id() == "{PROXY_EXT_ID}") {{\n'
+                '    return true;\n'
+                '  }\n'
+                '  return ShouldDisplayInExtensionSettings(extension.GetType(),\n'
+                '                                          extension.location());\n'
+                '}\n')
+        uu = uu.replace(anchor, repl, 1)
+        UI_UTIL_CC.write_text(uu, encoding='utf-8')
         changes += 1
 
     return changes

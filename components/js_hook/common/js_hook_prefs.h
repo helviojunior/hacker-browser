@@ -13,6 +13,13 @@ inline constexpr char kEnabled[] = "hacker_browser.js_hook.enabled";
 // list<string> — padrões de URL monitorados (ex.: "*.alvo.com/*").
 inline constexpr char kMonitoredUrls[] = "hacker_browser.js_hook.monitored_urls";
 
+// list<string> — classes/funções NÃO monitoradas (exclusion-list). Casa contra
+// o nome da classe (ctor) do receiver/argumentos/retorno e contra o nome da
+// função. Suporta curingas (*, ?) via base::MatchPattern (ex.: "HTML*Element").
+// Vem com defaults de render HTML/DOM (ver RegisterProfilePrefs).
+inline constexpr char kExcludedClasses[] =
+    "hacker_browser.js_hook.excluded_classes";
+
 // bool — exporta material de CryptoKeys extraíveis (segredos!). Off por padrão.
 inline constexpr char kExportKeys[] = "hacker_browser.js_hook.export_keys";
 

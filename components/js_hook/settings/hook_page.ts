@@ -27,6 +27,7 @@ import {getCss} from './hook_page.css.js';
 import {getHtml} from './hook_page.html.js';
 
 const MONITORED_URLS_PREF = 'hacker_browser.js_hook.monitored_urls';
+const EXCLUDED_CLASSES_PREF = 'hacker_browser.js_hook.excluded_classes';
 
 const SettingsHookPageElementBase =
     PrefServiceObserverMixinLit(WebUiListenerMixinLit(CrLitElement));
@@ -49,11 +50,15 @@ export class SettingsHookPageElement extends SettingsHookPageElementBase
     return {
       urls_: {type: Array},
       newUrl_: {type: String},
+      excluded_: {type: Array},
+      newExcluded_: {type: String},
     };
   }
 
   protected accessor urls_: string[] = [];
   protected accessor newUrl_: string = '';
+  protected accessor excluded_: string[] = [];
+  protected accessor newExcluded_: string = '';
 
   override connectedCallback() {
     super.connectedCallback();
@@ -61,6 +66,9 @@ export class SettingsHookPageElement extends SettingsHookPageElementBase
     // mudança. Guardamos o ARRAY (pref.value), não o PrefObject inteiro.
     this.addPrefObserver<string[]>(MONITORED_URLS_PREF, pref => {
       this.urls_ = pref.value ? [...pref.value] : [];
+    });
+    this.addPrefObserver<string[]>(EXCLUDED_CLASSES_PREF, pref => {
+      this.excluded_ = pref.value ? [...pref.value] : [];
     });
   }
 
@@ -96,6 +104,39 @@ export class SettingsHookPageElement extends SettingsHookPageElementBase
         PrefService.getInstance().getPref<string[]>(MONITORED_URLS_PREF).value;
     PrefService.getInstance().setPrefValue(
         MONITORED_URLS_PREF, current.filter((_, i) => i !== index));
+  }
+
+  protected onNewExcludedValueChanged_(e: CustomEvent<{value: string}>) {
+    this.newExcluded_ = e.detail.value;
+  }
+
+  protected onNewExcludedKeydown_(e: KeyboardEvent) {
+    if (e.key === 'Enter') {
+      this.onAddExcludedClick_();
+    }
+  }
+
+  protected onAddExcludedClick_() {
+    const input =
+        this.shadowRoot.querySelector<CrInputElement>('#hbExcludeInput');
+    const value = ((input && input.value) || this.newExcluded_ || '').trim();
+    if (!value) {
+      return;
+    }
+    PrefService.getInstance().appendPrefListItem(EXCLUDED_CLASSES_PREF, value);
+    this.newExcluded_ = '';
+    if (input) {
+      input.value = '';
+    }
+  }
+
+  protected onRemoveExcludedClick_(e: Event) {
+    const index =
+        Number((e.currentTarget as HTMLElement).dataset['index']);
+    const current =
+        PrefService.getInstance().getPref<string[]>(EXCLUDED_CLASSES_PREF).value;
+    PrefService.getInstance().setPrefValue(
+        EXCLUDED_CLASSES_PREF, current.filter((_, i) => i !== index));
   }
 
   // SettingsPlugin implementation
