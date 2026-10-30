@@ -52,6 +52,7 @@ o script edita o fonte lendo os insumos da raiz, e **falha ruidosamente** se um
 | 0007 | Ícones | Ícones do app/.exe/janela/Sobre gerados da `logo.png` | `assets/logo/logo.png` | `chrome/app/theme/{chromium,default_100_percent,default_200_percent}/…` | `packaging/icons.py` (20 arquivos) |
 | 0008 | NTP | New Tab Page customizada (hero com imagem de fundo) | `assets/images/background_image.png` + `packaging/newtab/newtab.template.html` | `chrome/browser/ui/webui/new_tab_page/new_tab_page_ui.cc` | `customize.py` — request filter + CSP na data source |
 | 0009 | Instrumentação | Hook de TODA chamada JS → SQLite (host, script, stack, args, retorno) | `components/js_hook/` | `v8/…bytecode-generator.cc` + runtime + Mojo + Blink collector + `components/hacker_js_hook/` | **Estágios 1, 1b e 2 implementados (todas as TUs compilam, incl. lint)**: serviço SQLite, encoder (#6), fork do V8, collector no Blink, binders dos 4 contextos, config via prefs e a página `chrome://settings/hook` (toggle + allowlist + export-keys). Falta: validação de runtime em build completo — ver [JS_HOOK.md](JS_HOOK.md) |
+| 0010 | Extensão | Proxy switcher EMBUTIDO (pré-instalado, habilitado, pin no toolbar), Burp 127.0.0.1:8080 pré-cadastrado | `proxy_src/` | `chrome/browser/resources/hacker_proxy/` (overlay) + component_loader + allowlist + component_extension_resources.grd + extension_constants.h + extension_prefs.cc (pin) | **OK (compila)** — component extension via `customize.py` `customize_proxy_extension`. ID `gfkodojckfbfepeeabdhhfbjkpnigjeg` |
 
 <!--
 Modelo de linha:
