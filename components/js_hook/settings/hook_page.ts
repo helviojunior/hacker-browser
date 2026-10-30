@@ -11,6 +11,8 @@
 import 'chrome://resources/cr_elements/cr_button/cr_button.js';
 import 'chrome://resources/cr_elements/cr_input/cr_input.js';
 import 'chrome://resources/cr_elements/cr_icon_button/cr_icon_button.js';
+
+import type {CrInputElement} from 'chrome://resources/cr_elements/cr_input/cr_input.js';
 import '../controls/settings_toggle_button.js';
 import '../settings_page/settings_section.js';
 
@@ -55,7 +57,11 @@ export class SettingsHookPageElement extends SettingsHookPageElementBase
 
   override connectedCallback() {
     super.connectedCallback();
-    this.mirrorPref(MONITORED_URLS_PREF, 'urls_');
+    // addPrefObserver dispara com o valor atual na inicialização e a cada
+    // mudança. Guardamos o ARRAY (pref.value), não o PrefObject inteiro.
+    this.addPrefObserver<string[]>(MONITORED_URLS_PREF, pref => {
+      this.urls_ = pref.value ? [...pref.value] : [];
+    });
   }
 
   protected onNewUrlValueChanged_(e: CustomEvent<{value: string}>) {
@@ -69,12 +75,18 @@ export class SettingsHookPageElement extends SettingsHookPageElementBase
   }
 
   protected onAddUrlClick_() {
-    const value = this.newUrl_.trim();
+    // Lê o input direto (robusto, independe do timing do value-changed).
+    const input =
+        this.shadowRoot.querySelector<CrInputElement>('#hbInput');
+    const value = ((input && input.value) || this.newUrl_ || '').trim();
     if (!value) {
       return;
     }
     PrefService.getInstance().appendPrefListItem(MONITORED_URLS_PREF, value);
     this.newUrl_ = '';
+    if (input) {
+      input.value = '';
+    }
   }
 
   protected onRemoveUrlClick_(e: Event) {

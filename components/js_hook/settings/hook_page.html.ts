@@ -24,7 +24,7 @@ export function getHtml(this: SettingsHookPageElement) {
     </div>
   </div>
   <div class="cr-row continuation">
-    <cr-input class="flex" placeholder="$i18n{hookAddUrlPlaceholder}"
+    <cr-input id="hbInput" class="flex" placeholder="$i18n{hookAddUrlPlaceholder}"
         .value="${this.newUrl_}"
         @value-changed="${this.onNewUrlValueChanged_}"
         @keydown="${this.onNewUrlKeydown_}">

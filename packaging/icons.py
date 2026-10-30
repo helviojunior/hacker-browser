@@ -19,6 +19,8 @@ NÃO cobertos (precisam de tratamento à parte; ver docs/CUSTOM.md #0007):
 O ícone do macOS 26 (mac/Assets.car, pré-compilado e empacotado pelo build) É
 coberto: regeneramos o AppIcon.appiconset da logo e recompilamos com actool.
 """
+from __future__ import annotations  # anotações 'X | None' sob Python 3.9
+
 import os
 import shutil
 import subprocess
@@ -77,6 +79,15 @@ APPICON_SIZES = (16, 32, 64, 128, 256, 512, 1024)
 LOGO_SVG = ROOT / 'assets' / 'logo' / 'hacker-ico.svg'
 PRODUCT_LOGO_SVG = THEME / 'chromium' / 'product_logo.svg'
 
+# Logo MONOCROMO (branco) usado em alguns pontos da UI que NÃO usam o
+# product_logo colorido: o cabeçalho/toolbar do chrome://settings
+# (chrome_logo_dark.svg) e o ícone "Sobre" do menu de settings
+# (iconset settings20, <g id="chrome-product">). Nosso path está em 512 unidades
+# (ver hacker-ico.svg), então escalamos para 24 e 20.
+CHROME_LOGO_DARK = SRC / 'ui' / 'webui' / 'resources' / 'images' / 'chrome_logo_dark.svg'
+SETTINGS_ICONS_TS = (SRC / 'chrome' / 'browser' / 'resources' / 'settings'
+                     / 'icons.html.ts')
+
 
 def _load() -> Image.Image:
     img = Image.open(LOGO).convert('RGBA')
@@ -90,6 +101,47 @@ def _load() -> Image.Image:
 
 def _resized(img: Image.Image, n: int) -> Image.Image:
     return img.resize((n, n), Image.Resampling.LANCZOS)
+
+
+def _logo_path() -> str | None:
+    """Extrai o `d` do único <path> de assets/logo/hacker-ico.svg (512 unidades)."""
+    if not LOGO_SVG.is_file():
+        return None
+    import re
+    m = re.search(r'<path[^>]*\bd="([^"]+)"', LOGO_SVG.read_text(encoding='utf-8'))
+    return m.group(1) if m else None
+
+
+def _write_mono_logos() -> int:
+    """Logo monocromo (branco/currentColor) nos pontos que não usam o
+    product_logo colorido: chrome_logo_dark.svg (toolbar/cabeçalho do settings)
+    e o <g id="chrome-product"> do iconset settings20 (ícone 'Sobre')."""
+    import re
+    p = _logo_path()
+    if not p:
+        return 0
+    changes = 0
+    # (a) chrome_logo_dark.svg — 24x24, branco (escala 24/512 = 0.046875).
+    if CHROME_LOGO_DARK.parent.is_dir():
+        svg = ('<svg width="24" height="24" viewBox="0 0 24 24" fill="none" '
+               'xmlns="http://www.w3.org/2000/svg"><g transform="scale(0.046875)" '
+               f'fill="#fff"><path fill-rule="evenodd" d="{p}"/></g></svg>\n')
+        data = svg.encode('utf-8')
+        if not CHROME_LOGO_DARK.is_file() or CHROME_LOGO_DARK.read_bytes() != data:
+            CHROME_LOGO_DARK.write_bytes(data)
+            changes += 1
+    # (b) iconset settings20 <g id="chrome-product"> (escala 20/512 = 0.0390625;
+    #     sem fill -> herda currentColor, como o original).
+    if SETTINGS_ICONS_TS.is_file():
+        txt = SETTINGS_ICONS_TS.read_text(encoding='utf-8')
+        new_g = ('<g id="chrome-product"><path transform="scale(0.0390625)" '
+                 f'fill-rule="evenodd" d="{p}"></path></g>')
+        nt, n = re.subn(r'<g id="chrome-product">.*?</g>', new_g, txt, count=1,
+                        flags=re.DOTALL)
+        if n and nt != txt:
+            SETTINGS_ICONS_TS.write_text(nt, encoding='utf-8')
+            changes += 1
+    return changes
 
 
 def _write_mac_asset_catalog(img: Image.Image) -> int:
@@ -167,6 +219,7 @@ def generate() -> int:
         count += 1
 
     count += _write_mac_asset_catalog(img)
+    count += _write_mono_logos()
 
     # SVG do produto (ícones pequenos da WebUI).
     if LOGO_SVG.is_file() and PRODUCT_LOGO_SVG.parent.is_dir():

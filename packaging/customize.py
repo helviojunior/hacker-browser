@@ -38,6 +38,8 @@ UA_MARK_END = '// <<< HACKER_BROWSER_UA'
 # #0001b — nome do produto na UI (IDS_PRODUCT_NAME) + tagline do primeiro uso
 PROFILES_GRDP = SRC / 'chrome' / 'app' / 'profiles_strings.grdp'
 FRE_TAGLINE = 'Hacker Browser helps you to be unstoppable'
+# #0002 — a linha "Customized by" vai na licença do Sobre (HTML cru, c/ <br>).
+COMPONENTS_STRINGS_GRD = SRC / 'components' / 'components_chromium_strings.grd'
 
 # #0004 — aceitar qualquer certificado
 CHROME_MAIN_DELEGATE = SRC / 'chrome' / 'app' / 'chrome_main_delegate.cc'
@@ -238,38 +240,59 @@ def customize_about(about: str) -> int:
         if m:
             holder = m.group(1).strip()
             break
-    note = ' '.join(_md_to_text(ln) for ln in lines
-                    if ln.lower().startswith('customized by'))
-    if not holder and not note:
+    # Linha "Customized by ..." como HTML (link <a>), escapada p/ o .grd.
+    note_html = None
+    for ln in lines:
+        if ln.lower().startswith('customized by'):
+            m2 = re.search(r'\[([^\]]+)\]\(([^)]+)\)', ln)
+            if m2:
+                label, url = m2.group(1), m2.group(2)
+                note_html = (f'Customized by &lt;a target="_blank" href="{url}"'
+                             f'&gt;{label}&lt;/a&gt;')
+            else:
+                note_html = _md_to_text(ln)
+            break
+    if not holder and not note_html:
         return 0
-    if not STRINGS_GRD.is_file():
-        raise CustomizeError(f'não encontrado: {STRINGS_GRD}')
-    text = STRINGS_GRD.read_text(encoding='utf-8')
+    changes = 0
 
-    block = re.compile(
-        r'(<message name="IDS_ABOUT_VERSION_COPYRIGHT".*?>)(.*?)(</message>)',
-        re.DOTALL)
-    if not block.search(text):
-        raise CustomizeError(
-            f'{STRINGS_GRD}: IDS_ABOUT_VERSION_COPYRIGHT não encontrada (âncora mudou?)')
+    # (a) titular do copyright (IDS_ABOUT_VERSION_COPYRIGHT, todos os ramos).
+    if holder and STRINGS_GRD.is_file():
+        text = STRINGS_GRD.read_text(encoding='utf-8')
+        block = re.compile(
+            r'(<message name="IDS_ABOUT_VERSION_COPYRIGHT".*?>)(.*?)(</message>)',
+            re.DOTALL)
 
-    def _xform(mm):   # aplica a TODAS as ocorrências (há ramos then/else por
-        body = mm.group(2)                        # branding; o build usa o else)
-        nb = body
-        if holder:    # titular após o ano (mantém o placeholder de ano dinâmico)
+        def _xform(mm):
             nb = re.sub(
                 r'(</ph>)[^.]*?(\.\s*All [Rr]ights [Rr]eserved)',
                 lambda x: f'{x.group(1)} {holder}{x.group(2)}',
-                nb, count=1, flags=re.DOTALL)
-        if note and note not in nb:               # linha "Customized by ..."
-            nb = nb.rstrip() + f' {note}\n      '
-        return mm.group(1) + nb + mm.group(3)
+                mm.group(2), count=1, flags=re.DOTALL)
+            return mm.group(1) + nb + mm.group(3)
 
-    new_text = block.sub(_xform, text)
-    if new_text == text:
-        return 0                                  # idempotente
-    STRINGS_GRD.write_text(new_text, encoding='utf-8')
-    return 1
+        new_text = block.sub(_xform, text)
+        if new_text != text:
+            STRINGS_GRD.write_text(new_text, encoding='utf-8')
+            changes += 1
+
+    # (b) "Customized by" na LICENÇA do Sobre (IDS_VERSION_UI_LICENSE, HTML cru),
+    #     numa linha própria com <br><br>. Preserva a referência ao projeto.
+    if note_html and COMPONENTS_STRINGS_GRD.is_file():
+        lic = COMPONENTS_STRINGS_GRD.read_text(encoding='utf-8')
+        lblock = re.compile(
+            r'(<message name="IDS_VERSION_UI_LICENSE"[^>]*>)(.*?)(</message>)',
+            re.DOTALL)
+        m = lblock.search(lic)
+        if m and 'Customized by' not in m.group(2):
+            new_body = re.sub(
+                r'^(\s*)(\S)',
+                lambda x: x.group(1) + note_html + '&lt;br&gt;&lt;br&gt;' + x.group(2),
+                m.group(2), count=1, flags=re.DOTALL)
+            lic = lic[:m.start(2)] + new_body + lic[m.end(2):]
+            COMPONENTS_STRINGS_GRD.write_text(lic, encoding='utf-8')
+            changes += 1
+
+    return changes
 
 
 # -- #0001b: nome do produto na UI + tagline do primeiro uso ----------------
