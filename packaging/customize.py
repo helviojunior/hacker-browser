@@ -97,6 +97,21 @@ WORKER_DED_ME = '// <<< HACKER_BROWSER_JS_HOOK_DEDICATED'
 WORKER_SHR_MB = '// >>> HACKER_BROWSER_JS_HOOK_SHARED (docs/CUSTOM.md #0009)'
 WORKER_SHR_ME = '// <<< HACKER_BROWSER_JS_HOOK_SHARED'
 
+# #0009 — collector no Blink + propagação de config
+BLINK_COLLECTOR_H_SRC = JS_HOOK_SRC_DIR / 'blink' / 'js_hook_collector.h'
+BLINK_COLLECTOR_CC_SRC = JS_HOOK_SRC_DIR / 'blink' / 'js_hook_collector.cc'
+BLINK_V8_DIR = (SRC / 'third_party' / 'blink' / 'renderer' / 'bindings' / 'core'
+                / 'v8')
+BINDINGS_GNI = (SRC / 'third_party' / 'blink' / 'renderer' / 'bindings'
+                / 'bindings.gni')
+BINDINGS_V8_BUILD = BLINK_V8_DIR / 'BUILD.gn'
+V8_INITIALIZER = BLINK_V8_DIR / 'v8_initializer.cc'
+CHROME_CBC = SRC / 'chrome' / 'browser' / 'chrome_content_browser_client.cc'
+JS_HOOK_CFG_MB = '// >>> HACKER_BROWSER_JS_HOOK_CFG (docs/CUSTOM.md #0009)'
+JS_HOOK_CFG_ME = '// <<< HACKER_BROWSER_JS_HOOK_CFG'
+JS_HOOK_INIT_MB = '// >>> HACKER_BROWSER_JS_HOOK_INIT (docs/CUSTOM.md #0009)'
+JS_HOOK_INIT_ME = '// <<< HACKER_BROWSER_JS_HOOK_INIT'
+
 
 class CustomizeError(RuntimeError):
     pass
@@ -614,6 +629,9 @@ def customize_js_hook() -> int:
     # (8) binders de dedicated/shared worker (camada content/).
     changes += _js_hook_content_workers()
 
+    # (9) collector no Blink + propagação de config (prefs -> switches).
+    changes += _js_hook_collector()
+
     return changes
 
 
@@ -669,6 +687,111 @@ def _js_hook_content_workers() -> int:
     if new_bg != bg:
         CONTENT_BROWSER_BUILD.write_text(new_bg, encoding='utf-8')
         changes += 1
+    return changes
+
+
+def _js_hook_cfg_block() -> str:
+    return (
+        f'  {JS_HOOK_CFG_MB}\n'
+        '  if (prefs->GetBoolean(hacker_js_hook::prefs::kEnabled)) {\n'
+        '    std::vector<std::string> hb_pats;\n'
+        '    for (const base::Value& hb_v :\n'
+        '         prefs->GetList(hacker_js_hook::prefs::kMonitoredUrls)) {\n'
+        '      if (hb_v.is_string()) hb_pats.push_back(hb_v.GetString());\n'
+        '    }\n'
+        '    if (!hb_pats.empty()) {\n'
+        '      command_line->AppendSwitchASCII(hacker_js_hook::switches::kJsHookAllow,\n'
+        '                                      base::JoinString(hb_pats, ","));\n'
+        '    }\n'
+        '    if (prefs->GetBoolean(hacker_js_hook::prefs::kExportKeys)) {\n'
+        '      command_line->AppendSwitch(hacker_js_hook::switches::kJsHookExportKeys);\n'
+        '    }\n'
+        '    // Liga a emissão no V8 sem sobrescrever um --js-flags já presente.\n'
+        '    std::string hb_js =\n'
+        '        command_line->GetSwitchValueASCII(blink::switches::kJavaScriptFlags);\n'
+        '    command_line->RemoveSwitch(blink::switches::kJavaScriptFlags);\n'
+        '    command_line->AppendSwitchASCII(\n'
+        '        blink::switches::kJavaScriptFlags,\n'
+        '        hb_js.empty() ? "--hacker_js_hook_trace"\n'
+        '                      : base::StrCat({hb_js, ",--hacker_js_hook_trace"}));\n'
+        '  }\n'
+        f'  {JS_HOOK_CFG_ME}\n')
+
+
+def _js_hook_collector() -> int:
+    changes = 0
+
+    # (a) copia os 2 arquivos do collector para dentro do Blink.
+    for src_f, dst_f in [
+            (BLINK_COLLECTOR_H_SRC, BLINK_V8_DIR / 'js_hook_collector.h'),
+            (BLINK_COLLECTOR_CC_SRC, BLINK_V8_DIR / 'js_hook_collector.cc')]:
+        if not src_f.is_file():
+            raise CustomizeError(f'template do collector ausente: {src_f}')
+        data = src_f.read_bytes()
+        if not dst_f.is_file() or dst_f.read_bytes() != data:
+            dst_f.write_bytes(data)
+            changes += 1
+
+    # (b) bindings.gni: lista as fontes do collector.
+    gni = BINDINGS_GNI.read_text(encoding='utf-8')
+    if 'js_hook_collector.cc' not in gni:
+        m = re.search(r'^([ \t]*)"core/v8/v8_initializer\.h",[ \t]*\n', gni,
+                      re.MULTILINE)
+        if not m:
+            raise CustomizeError(f'{BINDINGS_GNI}: âncora v8_initializer.h não encontrada')
+        ind = m.group(1)
+        ins = (f'{ind}"core/v8/js_hook_collector.cc",\n'
+               f'{ind}"core/v8/js_hook_collector.h",\n')
+        gni = gni[:m.end()] + ins + gni[m.end():]
+        BINDINGS_GNI.write_text(gni, encoding='utf-8')
+        changes += 1
+
+    # (c) deps GN do alvo blink_core_sources("v8").
+    bg = BINDINGS_V8_BUILD.read_text(encoding='utf-8')
+    new_bg = _gn_add_deps(bg, r'blink_core_sources\("v8"\)\s*\{',
+                          ['//components/hacker_js_hook/mojom',
+                           '//components/hacker_js_hook:renderer'],
+                          BINDINGS_V8_BUILD)
+    if new_bg != bg:
+        BINDINGS_V8_BUILD.write_text(new_bg, encoding='utf-8')
+        changes += 1
+
+    # (d) v8_initializer.cc: registra o callback em InitializeV8Common.
+    vi = V8_INITIALIZER.read_text(encoding='utf-8')
+    orig_vi = vi
+    vi = _ensure_include(
+        vi,
+        '#include "third_party/blink/renderer/bindings/core/v8/js_hook_collector.h"',
+        V8_INITIALIZER)
+    if 'InstallHackerBrowserJsHook' not in vi:
+        anchor = '  isolate->SetMicrotasksPolicy(v8::MicrotasksPolicy::kScoped);\n'
+        if anchor not in vi:
+            raise CustomizeError(f'{V8_INITIALIZER}: âncora SetMicrotasksPolicy não encontrada')
+        vi = vi.replace(
+            anchor,
+            anchor + f'  {JS_HOOK_INIT_MB}\n'
+            '  InstallHackerBrowserJsHook();\n'
+            f'  {JS_HOOK_INIT_ME}\n', 1)
+    if vi != orig_vi:
+        V8_INITIALIZER.write_text(vi, encoding='utf-8')
+        changes += 1
+
+    # (e) chrome_content_browser_client.cc: propaga a config p/ os renderers.
+    cbc = CHROME_CBC.read_text(encoding='utf-8')
+    orig_cbc = cbc
+    for inc in ['#include "components/hacker_js_hook/common/js_hook_prefs.h"',
+                '#include "components/hacker_js_hook/common/js_hook_switches.h"',
+                '#include "third_party/blink/public/common/switches.h"',
+                '#include "base/strings/strcat.h"']:
+        cbc = _ensure_include(cbc, inc, CHROME_CBC)
+    cbc = _inject_after_sig(
+        cbc,
+        r'void\s+AppendExtraCommandLineSwitchesFromPrefs\s*\([^{]*\)\s*\{',
+        _js_hook_cfg_block(), JS_HOOK_CFG_MB, JS_HOOK_CFG_ME, CHROME_CBC)
+    if cbc != orig_cbc:
+        CHROME_CBC.write_text(cbc, encoding='utf-8')
+        changes += 1
+
     return changes
 
 

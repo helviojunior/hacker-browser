@@ -5,13 +5,22 @@ Instrumentar **toda chamada de função JavaScript** em todos os contextos (fram
 do script, (3) stacktrace, (4) todos os parâmetros, (5) retorno, (6) encode de
 objetos conhecidos.
 
-> Status: **Estágio 1 implementado e compilando** (serviço SQLite no browser +
-> Mojo `JsHookRecorder` + registro de prefs + binders de frame/service-worker,
-> aplicados por `customize.py` → `customize_js_hook()`; TUs validadas com
-> `autoninja <arquivo.cc>^`). Pendentes: **1b** (página `chrome://settings/hook`)
-> e **2** (instrumentação do V8 + collector/encoder no renderer + binders de
-> dedicated/shared worker no `content/`). O estágio 2 é grande e só se valida
-> num build real.
+> Status: **Estágios 1 e 2 implementados — todas as TUs compilam** (validadas
+> com `autoninja <arquivo.cc>^`), aplicados por `customize.py` →
+> `customize_js_hook()`:
+> - serviço SQLite + Mojo `JsHookRecorder` + prefs (estágio 1);
+> - encoder de valores #6 (`renderer/js_hook_encoder.*`);
+> - fork do V8: intrinsics `Runtime_HackerBrowserTrace{Enter,Exit}` +
+>   prólogo/epílogo no bytecode-generator, atrás de `--hacker_js_hook_trace`;
+> - binders dos 4 contextos (frame, service, dedicated, shared worker);
+> - collector no Blink (`bindings/core/v8/js_hook_collector.*`): registra o
+>   callback, filtra pela allowlist, monta o registro e manda em lote via Mojo;
+> - propagação da config: prefs → switches/`--js-flags` em
+>   `AppendExtraCommandLineSwitchesFromPrefs`.
+>
+> Falta: **1b** (página `chrome://settings/hook`) e a **validação em build
+> completo** (link + execução real). O deep-parse de cert (X.509/PKCS#12 via
+> BoringSSL) e um timer de flush do collector são melhorias aditivas.
 
 ## Decisões (confirmadas)
 
