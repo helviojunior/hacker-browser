@@ -88,6 +88,15 @@ V8_ENTER_ME = '// <<< HACKER_BROWSER_JS_HOOK_ENTER'
 V8_EXIT_MB = '// >>> HACKER_BROWSER_JS_HOOK_EXIT (docs/CUSTOM.md #0009)'
 V8_EXIT_ME = '// <<< HACKER_BROWSER_JS_HOOK_EXIT'
 
+# #0009 — binders de dedicated/shared worker (camada content/)
+CONTENT_BINDERS = SRC / 'content' / 'browser' / 'browser_interface_binders.cc'
+CONTENT_BROWSER_BUILD = SRC / 'content' / 'browser' / 'BUILD.gn'
+CONTENT_BROWSER_DEPS = SRC / 'content' / 'browser' / 'DEPS'
+WORKER_DED_MB = '// >>> HACKER_BROWSER_JS_HOOK_DEDICATED (docs/CUSTOM.md #0009)'
+WORKER_DED_ME = '// <<< HACKER_BROWSER_JS_HOOK_DEDICATED'
+WORKER_SHR_MB = '// >>> HACKER_BROWSER_JS_HOOK_SHARED (docs/CUSTOM.md #0009)'
+WORKER_SHR_ME = '// <<< HACKER_BROWSER_JS_HOOK_SHARED'
+
 
 class CustomizeError(RuntimeError):
     pass
@@ -510,18 +519,24 @@ def _gn_add_deps(text: str, target_sig: str, deps, where) -> str:
     return text if not add else text[:at] + add + text[at:]
 
 
-def _js_hook_binder_block(context_type: str) -> str:
+def _js_hook_binder_block(context_type, mb: str, me: str) -> str:
     """Bloco C++ (com marcadores) que registra o JsHookRecorder num BinderMap.
-    context_type é o 1º parâmetro do binder (RenderFrameHost*, etc.)."""
+    context_type é o 1º parâmetro do binder (RenderFrameHost*, …) ou None para
+    um BinderMap sem contexto (workers no content/)."""
+    if context_type:
+        lam = (f'      []({context_type},\n'
+               '         mojo::PendingReceiver<hacker_js_hook::mojom::JsHookRecorder> r) {\n')
+    else:
+        lam = ('      [](mojo::PendingReceiver<hacker_js_hook::mojom::JsHookRecorder>'
+               ' r) {\n')
     return (
-        f'  {JS_HOOK_MB}\n'
+        f'  {mb}\n'
         '  map->Add<hacker_js_hook::mojom::JsHookRecorder>(base::BindRepeating(\n'
-        f'      []({context_type},\n'
-        '         mojo::PendingReceiver<hacker_js_hook::mojom::JsHookRecorder> r) {\n'
+        f'{lam}'
         '        hacker_js_hook::JsHookRecorderImpl::GetInstance()->Bind(\n'
         '            std::move(r));\n'
         '      }));\n'
-        f'  {JS_HOOK_ME}\n')
+        f'  {me}\n')
 
 
 def customize_js_hook() -> int:
@@ -596,10 +611,14 @@ def customize_js_hook() -> int:
     # (7) fork do V8 (estágio 2): intrinsics + flag + prólogo/epílogo.
     changes += _js_hook_v8()
 
+    # (8) binders de dedicated/shared worker (camada content/).
+    changes += _js_hook_content_workers()
+
     return changes
 
 
-def _patch_js_hook_binder(path: Path, func_sig: str, context_type: str) -> int:
+def _patch_js_hook_binder(path: Path, func_sig: str, context_type,
+                          mb: str = JS_HOOK_MB, me: str = JS_HOOK_ME) -> int:
     if not path.is_file():
         raise CustomizeError(f'não encontrado: {path}')
     text = path.read_text(encoding='utf-8')
@@ -609,12 +628,48 @@ def _patch_js_hook_binder(path: Path, func_sig: str, context_type: str) -> int:
         path)
     text = _ensure_include(
         text, '#include "components/hacker_js_hook/mojom/js_hook.mojom.h"', path)
-    text = _inject_after_sig(text, func_sig, _js_hook_binder_block(context_type),
-                             JS_HOOK_MB, JS_HOOK_ME, path)
+    text = _inject_after_sig(text, func_sig,
+                             _js_hook_binder_block(context_type, mb, me),
+                             mb, me, path)
     if text != orig:
         path.write_text(text, encoding='utf-8')
         return 1
     return 0
+
+
+def _js_hook_content_workers() -> int:
+    """Binders de dedicated/shared worker — camada content/ (não há hook do
+    embedder para esses tipos; num fork patcha-se o content direto)."""
+    changes = 0
+    # (a) DEPS: permite o include do nosso componente no content/browser.
+    deps = CONTENT_BROWSER_DEPS.read_text(encoding='utf-8')
+    if '+components/hacker_js_hook' not in deps:
+        m = re.search(r'^([ \t]*)"\+components/discardable_memory/common",[ \t]*\n',
+                      deps, re.MULTILINE)
+        if not m:
+            raise CustomizeError(f'{CONTENT_BROWSER_DEPS}: âncora de DEPS não encontrada')
+        indent = m.group(1)
+        deps = (deps[:m.end()] + f'{indent}"+components/hacker_js_hook",\n' +
+                deps[m.end():])
+        CONTENT_BROWSER_DEPS.write_text(deps, encoding='utf-8')
+        changes += 1
+    # (b) binders (marcadores distintos: mesmo arquivo).
+    changes += _patch_js_hook_binder(
+        CONTENT_BINDERS, r'void\s+PopulateDedicatedWorkerBinders\s*\([^{]*\)\s*\{',
+        None, WORKER_DED_MB, WORKER_DED_ME)
+    changes += _patch_js_hook_binder(
+        CONTENT_BINDERS, r'void\s+PopulateSharedWorkerBinders\s*\([^{]*\)\s*\{',
+        None, WORKER_SHR_MB, WORKER_SHR_ME)
+    # (c) dep GN no source_set("browser").
+    bg = CONTENT_BROWSER_BUILD.read_text(encoding='utf-8')
+    new_bg = _gn_add_deps(bg, r'source_set\("browser"\)\s*\{',
+                          ['//components/hacker_js_hook:browser',
+                           '//components/hacker_js_hook/mojom'],
+                          CONTENT_BROWSER_BUILD)
+    if new_bg != bg:
+        CONTENT_BROWSER_BUILD.write_text(new_bg, encoding='utf-8')
+        changes += 1
+    return changes
 
 
 def _v8_enter_block() -> str:
