@@ -28,10 +28,23 @@ mkdir -p "$SRC/$OUT"
 {
     echo '# GERADO por packaging/build.sh — não edite à mão.'
     echo 'is_debug = false'
-    echo 'is_component_build = false'
+    # FAST=1 (make local) -> component build: linka N dylibs pequenas em vez do
+    # framework monolítico de ~660 MB; relink incremental cai de minutos p/
+    # segundos. É um artefato de DEV (maior). Release/CI usam component off.
+    if [ "${FAST:-}" = "1" ]; then
+        echo 'is_component_build = true'
+    else
+        echo 'is_component_build = false'
+    fi
     echo 'symbol_level = 0'
     echo "target_os = \"$OS\""
     echo "target_cpu = \"$CPU\""
+    # Cache de compilação (só no modo FAST p/ não mudar a linha de comando — e
+    # forçar rebuild — dos builds normais): acelera rebuilds limpos / troca de
+    # branch (hits em vez de recompilar).
+    if [ "${FAST:-}" = "1" ] && command -v sccache >/dev/null 2>&1; then
+        echo 'cc_wrapper = "sccache"'
+    fi
     if [ -f "$ROOT/packaging/gn/args.gn" ]; then
         echo "# --- packaging/gn/args.gn ---"
         cat "$ROOT/packaging/gn/args.gn"
@@ -41,6 +54,11 @@ mkdir -p "$SRC/$OUT"
         printf '%s\n' "$GN_ARGS"
     fi
 } > "$SRC/$OUT/args.gn"
+
+# sccache: cache grande (objetos do Chromium somam dezenas de GB por config).
+if command -v sccache >/dev/null 2>&1; then
+    export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-60G}"
+fi
 
 # Customizações do navegador (branding/UA) a partir dos arquivos da raiz.
 # Reaplicadas a cada build para sobreviver a um `make sync`. SKIP_CUSTOMIZE=1 pula.

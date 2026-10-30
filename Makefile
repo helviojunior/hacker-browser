@@ -52,7 +52,7 @@ HOST_OS   := $(shell uname -s)
 HOST_ARCH := $(shell uname -m | sed -e 's/aarch64/arm64/' -e 's/x86_64/x64/')
 
 # Os scripts de build/empacotamento leem estas variáveis do ambiente.
-export ROOT SRC DIST APP_NAME PKG_NAME BUNDLE_ID DMG_IMAGE VERSION GN_ARGS DOCKER
+export ROOT SRC DIST APP_NAME PKG_NAME BUNDLE_ID DMG_IMAGE VERSION GN_ARGS DOCKER FAST
 
 # O que `make all` consegue neste host (ver a nota acima).
 ifeq ($(HOST_OS),Darwin)
@@ -123,6 +123,9 @@ all:			## Compila tudo que ESTE host suporta, em ./dist
 	$(MAKE) $(ALL_TARGETS)
 
 local:			## Compila só a versão deste SO/arquitetura (host atual)
+			## Iteração rápida: FAST=1 make local (component build + sccache).
+			## OBS: alternar FAST força UM rebuild completo; depois os relinks
+			## incrementais caem de minutos p/ segundos.
 	@case "$(HOST_OS)" in \
 		Darwin) echo "==> local: mac-$(HOST_ARCH)"; $(MAKE) mac-$(HOST_ARCH) ;; \
 		Linux)  echo "==> local: linux-$(HOST_ARCH)"; $(MAKE) linux-$(HOST_ARCH) ;; \
