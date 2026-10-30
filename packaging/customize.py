@@ -73,6 +73,21 @@ CHROME_BROWSER_BUILD = SRC / 'chrome' / 'browser' / 'BUILD.gn'
 JS_HOOK_MB = '// >>> HACKER_BROWSER_JS_HOOK (docs/CUSTOM.md #0009)'
 JS_HOOK_ME = '// <<< HACKER_BROWSER_JS_HOOK'
 
+# #0009 estágio 2 — fork do V8
+V8 = SRC / 'v8'
+V8_HB_HEADER_SRC = JS_HOOK_SRC_DIR / 'v8' / 'v8-hackerbrowser.h'
+V8_HB_HEADER_DST = V8 / 'include' / 'v8-hackerbrowser.h'
+V8_HB_RT_SRC = JS_HOOK_SRC_DIR / 'v8' / 'runtime-hackerbrowser.cc'
+V8_HB_RT_DST = V8 / 'src' / 'runtime' / 'runtime-hackerbrowser.cc'
+V8_RUNTIME_H = V8 / 'src' / 'runtime' / 'runtime.h'
+V8_FLAGS = V8 / 'src' / 'flags' / 'flag-definitions.h'
+V8_BUILD = V8 / 'BUILD.gn'
+V8_BYTECODE_GEN = V8 / 'src' / 'interpreter' / 'bytecode-generator.cc'
+V8_ENTER_MB = '// >>> HACKER_BROWSER_JS_HOOK_ENTER (docs/CUSTOM.md #0009)'
+V8_ENTER_ME = '// <<< HACKER_BROWSER_JS_HOOK_ENTER'
+V8_EXIT_MB = '// >>> HACKER_BROWSER_JS_HOOK_EXIT (docs/CUSTOM.md #0009)'
+V8_EXIT_ME = '// <<< HACKER_BROWSER_JS_HOOK_EXIT'
+
 
 class CustomizeError(RuntimeError):
     pass
@@ -578,6 +593,9 @@ def customize_js_hook() -> int:
         CHROME_BROWSER_BUILD.write_text(new_cbb, encoding='utf-8')
         changes += 1
 
+    # (7) fork do V8 (estágio 2): intrinsics + flag + prólogo/epílogo.
+    changes += _js_hook_v8()
+
     return changes
 
 
@@ -597,6 +615,105 @@ def _patch_js_hook_binder(path: Path, func_sig: str, context_type: str) -> int:
         path.write_text(text, encoding='utf-8')
         return 1
     return 0
+
+
+def _v8_enter_block() -> str:
+    return (f'  {V8_ENTER_MB}\n'
+            '  if (v8_flags.hacker_js_hook_trace) {\n'
+            '    RegisterAllocationScope hb_scope(this);\n'
+            '    int hb_n = closure_scope()->num_parameters();\n'
+            '    RegisterList hb_args =\n'
+            '        register_allocator()->NewRegisterList(1 + hb_n);\n'
+            '    builder()->MoveRegister(builder()->Receiver(), hb_args[0]);\n'
+            '    for (int hb_i = 0; hb_i < hb_n; ++hb_i) {\n'
+            '      builder()->MoveRegister(builder()->Parameter(hb_i),\n'
+            '                              hb_args[1 + hb_i]);\n'
+            '    }\n'
+            '    builder()->CallRuntime(Runtime::kHackerBrowserTraceEnter, hb_args);\n'
+            '  }\n'
+            f'  {V8_ENTER_ME}\n')
+
+
+def _v8_exit_block() -> str:
+    return (f'  {V8_EXIT_MB}\n'
+            '  if (v8_flags.hacker_js_hook_trace) {\n'
+            '    RegisterAllocationScope hb_scope(this);\n'
+            '    Register hb_result = register_allocator()->NewRegister();\n'
+            '    builder()->StoreAccumulatorInRegister(hb_result).CallRuntime(\n'
+            '        Runtime::kHackerBrowserTraceExit, hb_result);\n'
+            '  }\n'
+            f'  {V8_EXIT_ME}\n')
+
+
+def _js_hook_v8() -> int:
+    changes = 0
+    # (a) copia o header público e o runtime .cc para dentro do V8.
+    for src_f, dst_f in [(V8_HB_HEADER_SRC, V8_HB_HEADER_DST),
+                         (V8_HB_RT_SRC, V8_HB_RT_DST)]:
+        if not src_f.is_file():
+            raise CustomizeError(f'template V8 ausente: {src_f}')
+        data = src_f.read_bytes()
+        if not dst_f.is_file() or dst_f.read_bytes() != data:
+            dst_f.write_bytes(data)
+            changes += 1
+
+    # (b) runtime.h: declara os dois intrinsics após F(TraceExit, 1, 1).
+    rt = V8_RUNTIME_H.read_text(encoding='utf-8')
+    if 'HackerBrowserTraceEnter' not in rt:
+        new_rt, n = re.subn(
+            r'(  F\(TraceExit, 1, 1\)[ \t]*\\\n)',
+            r'\1  F(HackerBrowserTraceEnter, -1, 1)                            \\\n'
+            r'  F(HackerBrowserTraceExit, 1, 1)                               \\\n',
+            rt, count=1)
+        if not n:
+            raise CustomizeError(f'{V8_RUNTIME_H}: âncora F(TraceExit) não encontrada')
+        V8_RUNTIME_H.write_text(new_rt, encoding='utf-8')
+        changes += 1
+
+    # (c) flag-definitions.h: a flag que liga a emissão do prólogo/epílogo.
+    fl = V8_FLAGS.read_text(encoding='utf-8')
+    if 'hacker_js_hook_trace' not in fl:
+        anchor = 'DEFINE_BOOL(trace, false, "trace javascript function calls")\n'
+        if anchor not in fl:
+            raise CustomizeError(f'{V8_FLAGS}: âncora DEFINE_BOOL(trace) não encontrada')
+        fl = fl.replace(
+            anchor,
+            anchor +
+            'DEFINE_BOOL(hacker_js_hook_trace, false,\n'
+            '            "Hacker Browser (#0009): instrument every JS function call")\n',
+            1)
+        V8_FLAGS.write_text(fl, encoding='utf-8')
+        changes += 1
+
+    # (d) BUILD.gn: fonte do runtime + header público.
+    bg = V8_BUILD.read_text(encoding='utf-8')
+    orig_bg = bg
+    if '"src/runtime/runtime-hackerbrowser.cc"' not in bg:
+        bg = bg.replace('    "src/runtime/runtime-test.cc",\n',
+                        '    "src/runtime/runtime-test.cc",\n'
+                        '    "src/runtime/runtime-hackerbrowser.cc",\n', 1)
+    if '"include/v8-hackerbrowser.h"' not in bg:
+        bg = bg.replace('    "include/v8-isolate.h",\n',
+                        '    "include/v8-isolate.h",\n'
+                        '    "include/v8-hackerbrowser.h",\n', 1)
+    if bg != orig_bg:
+        V8_BUILD.write_text(bg, encoding='utf-8')
+        changes += 1
+
+    # (e) bytecode-generator.cc: prólogo (entrada) e epílogo (retorno).
+    orig_bc = V8_BYTECODE_GEN.read_text(encoding='utf-8')
+    bc = _inject_after_sig(
+        orig_bc,
+        r'if \(v8_flags\.trace\) builder\(\)->CallRuntime\(Runtime::kTraceEnter\);',
+        _v8_enter_block(), V8_ENTER_MB, V8_ENTER_ME, V8_BYTECODE_GEN)
+    bc = _inject_after_sig(
+        bc, r'void\s+BytecodeGenerator::BuildReturn\s*\([^)]*\)\s*\{',
+        _v8_exit_block(), V8_EXIT_MB, V8_EXIT_ME, V8_BYTECODE_GEN)
+    if bc != orig_bc:
+        V8_BYTECODE_GEN.write_text(bc, encoding='utf-8')
+        changes += 1
+
+    return changes
 
 
 def main() -> int:
