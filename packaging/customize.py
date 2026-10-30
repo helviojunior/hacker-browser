@@ -136,6 +136,20 @@ PREFS_UTIL = (SRC / 'chrome' / 'browser' / 'extensions' / 'api'
 JS_HOOK_PREFS_MB = '// >>> HACKER_BROWSER_JS_HOOK_PREFS (docs/CUSTOM.md #0009)'
 JS_HOOK_PREFS_ME = '// <<< HACKER_BROWSER_JS_HOOK_PREFS'
 
+# #0010 — extensão de proxy embutida (component extension): pré-instalada,
+# sempre habilitada, com pin no toolbar por padrão.
+PROXY_SRC_DIR = ROOT / 'proxy_src'
+PROXY_DST_DIR = SRC / 'chrome' / 'browser' / 'resources' / 'hacker_proxy'
+PROXY_EXT_ID = 'gfkodojckfbfepeeabdhhfbjkpnigjeg'
+COMPONENT_EXT_GRD = (SRC / 'chrome' / 'browser' / 'resources'
+                     / 'component_extension_resources.grd')
+COMPONENT_LOADER_CC = SRC / 'chrome' / 'browser' / 'extensions' / 'component_loader.cc'
+COMPONENT_LOADER_H = SRC / 'chrome' / 'browser' / 'extensions' / 'component_loader.h'
+EXT_CONSTANTS_H = SRC / 'chrome' / 'common' / 'extensions' / 'extension_constants.h'
+COMPONENT_ALLOWLIST_CC = (SRC / 'chrome' / 'browser' / 'extensions'
+                          / 'component_extensions_allowlist' / 'allowlist.cc')
+EXTENSION_PREFS_CC = SRC / 'extensions' / 'browser' / 'extension_prefs.cc'
+
 
 class CustomizeError(RuntimeError):
     pass
@@ -1185,6 +1199,122 @@ def _js_hook_settings() -> int:
     return changes
 
 
+def customize_proxy_extension() -> int:
+    """Embute a extensão de proxy (proxy_src/) como COMPONENT EXTENSION:
+    pré-instalada, sempre habilitada, e com pin no toolbar por padrão."""
+    if not PROXY_SRC_DIR.is_dir():
+        return 0
+    changes = 0
+
+    # (1) overlay dos arquivos p/ chrome/browser/resources/hacker_proxy/.
+    changes += _overlay_tree(PROXY_SRC_DIR, PROXY_DST_DIR, skip=('README.md',))
+
+    # (2) grd: <include> de cada arquivo (manifest + js + html + ícones).
+    grd = COMPONENT_EXT_GRD.read_text(encoding='utf-8')
+    if 'IDR_HACKER_PROXY_MANIFEST' not in grd:
+        anchor = '      <include name="IDR_GLIC_EXTENSION_MANIFEST"'
+        if anchor not in grd:
+            raise CustomizeError(f'{COMPONENT_EXT_GRD}: âncora Glic não encontrada')
+
+        def _inc(idr, path):
+            return (f'      <include name="{idr}" file="{path}" '
+                    f'resource_path="{path}" type="BINDATA" />\n')
+        block = (
+            _inc('IDR_HACKER_PROXY_MANIFEST', 'hacker_proxy/manifest.json') +
+            _inc('IDR_HACKER_PROXY_BACKGROUND_JS', 'hacker_proxy/background.js') +
+            _inc('IDR_HACKER_PROXY_POPUP_HTML', 'hacker_proxy/popup.html') +
+            _inc('IDR_HACKER_PROXY_POPUP_JS', 'hacker_proxy/popup.js') +
+            _inc('IDR_HACKER_PROXY_ICON_16', 'hacker_proxy/icons/icon16.png') +
+            _inc('IDR_HACKER_PROXY_ICON_32', 'hacker_proxy/icons/icon32.png') +
+            _inc('IDR_HACKER_PROXY_ICON_48', 'hacker_proxy/icons/icon48.png') +
+            _inc('IDR_HACKER_PROXY_ICON_128', 'hacker_proxy/icons/icon128.png'))
+        grd = grd.replace(anchor, block + anchor, 1)
+        COMPONENT_EXT_GRD.write_text(grd, encoding='utf-8')
+        changes += 1
+
+    # (3) extension_constants.h: o ID (namespace extension_misc).
+    ec = EXT_CONSTANTS_H.read_text(encoding='utf-8')
+    if 'kHackerProxyExtensionId' not in ec:
+        anchor = ('inline constexpr char kGlicExtensionId[] = '
+                  '"admccjkmockfdflocgggjfgdacdodkdf";\n')
+        if anchor not in ec:
+            raise CustomizeError(f'{EXT_CONSTANTS_H}: âncora kGlicExtensionId não encontrada')
+        ec = ec.replace(
+            anchor,
+            anchor + '\n// Hacker Browser: extensão de proxy embutida (#0010).\n'
+            f'inline constexpr char kHackerProxyExtensionId[] = "{PROXY_EXT_ID}";\n',
+            1)
+        EXT_CONSTANTS_H.write_text(ec, encoding='utf-8')
+        changes += 1
+
+    # (4) allowlist.cc: os DOIS overloads (set de IDs + switch de IDR).
+    al = COMPONENT_ALLOWLIST_CC.read_text(encoding='utf-8')
+    orig_al = al
+    if 'kHackerProxyExtensionId' not in al:
+        al = al.replace(
+            '      extension_misc::kGlicExtensionId,\n',
+            '      extension_misc::kGlicExtensionId,\n'
+            '      extension_misc::kHackerProxyExtensionId,\n', 1)
+    if 'IDR_HACKER_PROXY_MANIFEST' not in al:
+        al = al.replace(
+            '    case IDR_GLIC_EXTENSION_MANIFEST:\n',
+            '    case IDR_GLIC_EXTENSION_MANIFEST:\n'
+            '    case IDR_HACKER_PROXY_MANIFEST:\n', 1)
+    if al != orig_al:
+        COMPONENT_ALLOWLIST_CC.write_text(al, encoding='utf-8')
+        changes += 1
+
+    # (5) component_loader.h: declara o método.
+    clh = COMPONENT_LOADER_H.read_text(encoding='utf-8')
+    if 'AddHackerProxyExtension' not in clh:
+        clh = clh.replace('  void AddGlicExtension();\n',
+                          '  void AddGlicExtension();\n'
+                          '  void AddHackerProxyExtension();\n', 1)
+        COMPONENT_LOADER_H.write_text(clh, encoding='utf-8')
+        changes += 1
+
+    # (6) component_loader.cc: define e chama (sempre adiciona, sem gate).
+    clc = COMPONENT_LOADER_CC.read_text(encoding='utf-8')
+    orig_clc = clc
+    if 'ComponentLoader::AddHackerProxyExtension' not in clc:
+        clc = clc.replace(
+            'void ComponentLoader::AddGlicExtension() {\n',
+            'void ComponentLoader::AddHackerProxyExtension() {\n'
+            '  Add(IDR_HACKER_PROXY_MANIFEST,\n'
+            '      base::FilePath(FILE_PATH_LITERAL("hacker_proxy")));\n'
+            '}\n\n'
+            'void ComponentLoader::AddGlicExtension() {\n', 1)
+    if 'AddHackerProxyExtension();' not in clc:
+        clc = clc.replace('  AddGlicExtension();\n',
+                          '  AddGlicExtension();\n  AddHackerProxyExtension();\n', 1)
+    if clc != orig_clc:
+        COMPONENT_LOADER_CC.write_text(clc, encoding='utf-8')
+        changes += 1
+
+    # (7) pin por padrão: default da pref kPinnedExtensions com o ID (literal —
+    #     extensions/browser não pode incluir chrome/common). Unpin do usuário
+    #     sobrescreve o default, então "pin por padrão" com opt-out.
+    ep = EXTENSION_PREFS_CC.read_text(encoding='utf-8')
+    if PROXY_EXT_ID not in ep:
+        anchor = ('  registry->RegisterListPref(pref_names::kPinnedExtensions,\n'
+                  '                             user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);\n')
+        if anchor not in ep:
+            raise CustomizeError(f'{EXTENSION_PREFS_CC}: âncora kPinnedExtensions não encontrada')
+        repl = ('  {\n'
+                '    base::ListValue hb_pinned;  // Hacker Browser (#0010)\n'
+                f'    hb_pinned.Append("{PROXY_EXT_ID}");\n'
+                '    registry->RegisterListPref(\n'
+                '        pref_names::kPinnedExtensions, std::move(hb_pinned),\n'
+                '        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);\n'
+                '  }\n')
+        ep = ep.replace(anchor, repl, 1)
+        ep = _ensure_include(ep, '#include "base/values.h"', EXTENSION_PREFS_CC)
+        EXTENSION_PREFS_CC.write_text(ep, encoding='utf-8')
+        changes += 1
+
+    return changes
+
+
 def main() -> int:
     if os.environ.get('SKIP_CUSTOMIZE'):
         print('==> SKIP_CUSTOMIZE: customizações puladas')
@@ -1216,9 +1346,10 @@ def main() -> int:
     n_newtab = customize_newtab(brand, version)
     n_icons = customize_icons()
     n_jshook = customize_js_hook()
+    n_proxy = customize_proxy_extension()
     print(f'==> OK — branding:{n_brand} about:{n_about} product-name:{n_pname} '
           f'user-agent:{n_ua} cert:{n_cert} hsts:{n_hsts} ui-tls:{n_ui} '
-          f'newtab:{n_newtab} ícones:{n_icons} js-hook:{n_jshook}')
+          f'newtab:{n_newtab} ícones:{n_icons} js-hook:{n_jshook} proxy:{n_proxy}')
     return 0
 
 

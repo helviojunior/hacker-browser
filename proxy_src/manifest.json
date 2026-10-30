@@ -1,5 +1,6 @@
 {
   "manifest_version": 3,
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApamlIN6HVl7SiGK2xTvNolEeCtUxzO5foZ4ZJgbjg2v07rIz+QMc4i9o8/JdZJziKw/p8/rJcTKHCVegtMra4imJ2R2tgqRnmOOkKcMW/E3AGU35Zlxs7mgBcP+7JdHMcFJxWWx1E9NmwgPIBqAuhH34a+r8CwnOHlzrwQnpqKsgvhHqQ3689MWPMLvhbrJ2kwl+Ps7PKA78TUNVthoeW54+Qmfma281k8C6Xfw5grbmVFWujrPRzw8FgxqPQzLGaiAy7J8FD/AGEGad5KZPXGavFC4/j7sDh7iTOCkwdZUHTorRkjKiYpTNmo86gK4djj5Z9Yk5x0URNi0XXtCbcwIDAQAB",
   "name": "Proxy Switch",
   "version": "1.0.0",
   "description": "Troca rápida de proxy do navegador — pré-configurado para Burp (127.0.0.1:8080). Habilite/desabilite a qualquer momento.",
