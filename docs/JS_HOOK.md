@@ -5,8 +5,13 @@ Instrumentar **toda chamada de função JavaScript** em todos os contextos (fram
 do script, (3) stacktrace, (4) todos os parâmetros, (5) retorno, (6) encode de
 objetos conhecidos.
 
-> Status: **design + scaffolding**. A instrumentação do V8 (estágio 2) é grande
-> e só pode ser validada num build real (hoje bloqueado — ver README/Xcode).
+> Status: **Estágio 1 implementado e compilando** (serviço SQLite no browser +
+> Mojo `JsHookRecorder` + registro de prefs + binders de frame/service-worker,
+> aplicados por `customize.py` → `customize_js_hook()`; TUs validadas com
+> `autoninja <arquivo.cc>^`). Pendentes: **1b** (página `chrome://settings/hook`)
+> e **2** (instrumentação do V8 + collector/encoder no renderer + binders de
+> dedicated/shared worker no `content/`). O estágio 2 é grande e só se valida
+> num build real.
 
 ## Decisões (confirmadas)
 

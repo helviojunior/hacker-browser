@@ -58,6 +58,21 @@ NEWTAB_TEMPLATE = ROOT / 'packaging' / 'newtab' / 'newtab.template.html'
 NTP_MB = '// >>> HACKER_BROWSER_NTP (docs/CUSTOM.md #0008)'
 NTP_ME = '// <<< HACKER_BROWSER_NTP'
 
+# #0009 — JS Call Hook (overlay do módulo + engates mínimos no upstream)
+JS_HOOK_SRC_DIR = ROOT / 'components' / 'js_hook'          # canônico (repo)
+JS_HOOK_DST_DIR = SRC / 'components' / 'hacker_js_hook'     # overlay (src)
+JS_HOOK_DB_TAG = 'HackerJsHook'                            # tag do sql::Database
+SQL_HISTOGRAMS = (SRC / 'tools' / 'metrics' / 'histograms' / 'metadata' / 'sql'
+                  / 'histograms.xml')
+BROWSER_PREFS = SRC / 'chrome' / 'browser' / 'prefs' / 'browser_prefs.cc'
+BROWSER_PREFS_BUILD = SRC / 'chrome' / 'browser' / 'prefs' / 'BUILD.gn'
+FRAME_BINDERS = SRC / 'chrome' / 'browser' / 'chrome_browser_interface_binders.cc'
+SW_BINDERS = (SRC / 'chrome' / 'browser'
+              / 'chrome_content_browser_client_receiver_bindings.cc')
+CHROME_BROWSER_BUILD = SRC / 'chrome' / 'browser' / 'BUILD.gn'
+JS_HOOK_MB = '// >>> HACKER_BROWSER_JS_HOOK (docs/CUSTOM.md #0009)'
+JS_HOOK_ME = '// <<< HACKER_BROWSER_JS_HOOK'
+
 
 class CustomizeError(RuntimeError):
     pass
@@ -443,6 +458,147 @@ def customize_icons() -> int:
     return icons.generate()
 
 
+# -- #0009: JS Call Hook ----------------------------------------------------
+
+def _overlay_tree(src_dir: Path, dst_dir: Path, skip: tuple = ()) -> int:
+    """Copia src_dir -> dst_dir recursivamente (idempotente: só grava o que
+    mudou). Retorna o nº de arquivos escritos."""
+    if not src_dir.is_dir():
+        raise CustomizeError(f'módulo não encontrado: {src_dir}')
+    changes = 0
+    for root, _dirs, files in os.walk(src_dir):
+        rel = Path(root).relative_to(src_dir)
+        for fn in sorted(files):
+            if fn in skip:
+                continue
+            data = (Path(root) / fn).read_bytes()
+            dst = dst_dir / rel / fn
+            if not dst.is_file() or dst.read_bytes() != data:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(data)
+                changes += 1
+    return changes
+
+
+def _gn_add_deps(text: str, target_sig: str, deps, where) -> str:
+    """Insere `deps` na primeira lista `deps = [` do alvo GN casado por
+    target_sig. Idempotente: pula deps já presentes no arquivo (labels novos e
+    únicos — presença basta)."""
+    m = re.search(target_sig, text)
+    if not m:
+        raise CustomizeError(f'{where}: alvo GN não encontrado ({target_sig})')
+    dm = re.search(r'\bdeps\s*=\s*\[', text[m.end():])
+    if not dm:
+        raise CustomizeError(f'{where}: `deps = [` não encontrado após o alvo')
+    at = m.end() + dm.end()
+    add = ''.join(f'\n    "{d}",' for d in deps if f'"{d}"' not in text)
+    return text if not add else text[:at] + add + text[at:]
+
+
+def _js_hook_binder_block(context_type: str) -> str:
+    """Bloco C++ (com marcadores) que registra o JsHookRecorder num BinderMap.
+    context_type é o 1º parâmetro do binder (RenderFrameHost*, etc.)."""
+    return (
+        f'  {JS_HOOK_MB}\n'
+        '  map->Add<hacker_js_hook::mojom::JsHookRecorder>(base::BindRepeating(\n'
+        f'      []({context_type},\n'
+        '         mojo::PendingReceiver<hacker_js_hook::mojom::JsHookRecorder> r) {\n'
+        '        hacker_js_hook::JsHookRecorderImpl::GetInstance()->Bind(\n'
+        '            std::move(r));\n'
+        '      }));\n'
+        f'  {JS_HOOK_ME}\n')
+
+
+def customize_js_hook() -> int:
+    changes = 0
+
+    # (1) Overlay do módulo: components/js_hook -> src/components/hacker_js_hook.
+    changes += _overlay_tree(JS_HOOK_SRC_DIR, JS_HOOK_DST_DIR,
+                             skip=('README.md',))
+
+    # (2) Registra a tag do sql::Database em histograms.xml (validada em
+    #     tempo de compilação pela macro consteval do sql::Database::Tag).
+    if not SQL_HISTOGRAMS.is_file():
+        raise CustomizeError(f'não encontrado: {SQL_HISTOGRAMS}')
+    hx = SQL_HISTOGRAMS.read_text(encoding='utf-8')
+    variant = f'  <variant name="{JS_HOOK_DB_TAG}" summary="{JS_HOOK_DB_TAG}"/>'
+    if variant not in hx:
+        new_hx, n = re.subn(r'(<variants name="DatabaseTag">\n)',
+                            r'\1' + variant + '\n', hx, count=1)
+        if not n:
+            raise CustomizeError(f'{SQL_HISTOGRAMS}: <variants name="DatabaseTag"> não encontrado')
+        SQL_HISTOGRAMS.write_text(new_hx, encoding='utf-8')
+        changes += 1
+
+    # (3) Registra as prefs do profile em browser_prefs.cc.
+    if not BROWSER_PREFS.is_file():
+        raise CustomizeError(f'não encontrado: {BROWSER_PREFS}')
+    bp = BROWSER_PREFS.read_text(encoding='utf-8')
+    orig_bp = bp
+    bp = _ensure_include(
+        bp, '#include "components/hacker_js_hook/common/js_hook_prefs.h"',
+        BROWSER_PREFS)
+    call = '  hacker_js_hook::prefs::RegisterProfilePrefs(registry);'
+    if call not in bp:
+        anchor = '  // User prefs. Please keep this list alphabetized.\n'
+        if anchor not in bp:
+            raise CustomizeError(f'{BROWSER_PREFS}: âncora de prefs não encontrada')
+        bp = bp.replace(anchor, anchor + call + '\n', 1)
+    if bp != orig_bp:
+        BROWSER_PREFS.write_text(bp, encoding='utf-8')
+        changes += 1
+    # dep GN do browser_prefs (alvo source_set("impl")).
+    bpb = BROWSER_PREFS_BUILD.read_text(encoding='utf-8')
+    new_bpb = _gn_add_deps(bpb, r'source_set\("impl"\)\s*\{',
+                          ['//components/hacker_js_hook:common'],
+                          BROWSER_PREFS_BUILD)
+    if new_bpb != bpb:
+        BROWSER_PREFS_BUILD.write_text(new_bpb, encoding='utf-8')
+        changes += 1
+
+    # (4) Binder do JsHookRecorder para FRAMES (chrome layer).
+    changes += _patch_js_hook_binder(
+        FRAME_BINDERS,
+        r'void\s+PopulateChromeFrameBinders\s*\([^{]*\)\s*\{',
+        'content::RenderFrameHost*')
+    # (5) Binder para SERVICE WORKERS (chrome layer).
+    changes += _patch_js_hook_binder(
+        SW_BINDERS,
+        r'RegisterBrowserInterfaceBindersForServiceWorker\s*\([^{]*\)\s*\{',
+        'const content::ServiceWorkerVersionBaseInfo&')
+
+    # (6) deps GN do alvo source_set("core") (compila os dois binders).
+    cbb = CHROME_BROWSER_BUILD.read_text(encoding='utf-8')
+    new_cbb = _gn_add_deps(
+        cbb, r'source_set\("core"\)\s*\{',
+        ['//components/hacker_js_hook:browser',
+         '//components/hacker_js_hook/mojom'],
+        CHROME_BROWSER_BUILD)
+    if new_cbb != cbb:
+        CHROME_BROWSER_BUILD.write_text(new_cbb, encoding='utf-8')
+        changes += 1
+
+    return changes
+
+
+def _patch_js_hook_binder(path: Path, func_sig: str, context_type: str) -> int:
+    if not path.is_file():
+        raise CustomizeError(f'não encontrado: {path}')
+    text = path.read_text(encoding='utf-8')
+    orig = text
+    text = _ensure_include(
+        text, '#include "components/hacker_js_hook/browser/js_hook_recorder_impl.h"',
+        path)
+    text = _ensure_include(
+        text, '#include "components/hacker_js_hook/mojom/js_hook.mojom.h"', path)
+    text = _inject_after_sig(text, func_sig, _js_hook_binder_block(context_type),
+                             JS_HOOK_MB, JS_HOOK_ME, path)
+    if text != orig:
+        path.write_text(text, encoding='utf-8')
+        return 1
+    return 0
+
+
 def main() -> int:
     if os.environ.get('SKIP_CUSTOMIZE'):
         print('==> SKIP_CUSTOMIZE: customizações puladas')
@@ -472,8 +628,10 @@ def main() -> int:
     n_ui = customize_hide_tls_ui()
     n_newtab = customize_newtab(brand, version)
     n_icons = customize_icons()
+    n_jshook = customize_js_hook()
     print(f'==> OK — branding:{n_brand} about:{n_about} user-agent:{n_ua} '
-          f'cert:{n_cert} hsts:{n_hsts} ui-tls:{n_ui} newtab:{n_newtab} ícones:{n_icons}')
+          f'cert:{n_cert} hsts:{n_hsts} ui-tls:{n_ui} newtab:{n_newtab} '
+          f'ícones:{n_icons} js-hook:{n_jshook}')
     return 0
 
 

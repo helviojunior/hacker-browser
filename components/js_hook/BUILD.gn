@@ -1,0 +1,30 @@
+# Módulo do JS Call Hook (#0009). Ver docs/JS_HOOK.md.
+# Overlay para src/components/hacker_js_hook/BUILD.gn (customize.py #0009).
+
+# Prefs + switches (comum a browser/renderer). chrome/browser/prefs depende
+# deste alvo para chamar hacker_js_hook::prefs::RegisterProfilePrefs.
+source_set("common") {
+  sources = [
+    "common/js_hook_prefs.cc",
+    "common/js_hook_prefs.h",
+    "common/js_hook_switches.h",
+  ]
+  deps = [ "//components/prefs" ]
+}
+
+# Serviço no browser: recebe os lotes via Mojo e grava no SQLite.
+source_set("browser") {
+  sources = [
+    "browser/js_hook_database.cc",
+    "browser/js_hook_database.h",
+    "browser/js_hook_recorder_impl.cc",
+    "browser/js_hook_recorder_impl.h",
+  ]
+  deps = [
+    ":common",
+    "//base",
+    "//components/hacker_js_hook/mojom",
+    "//mojo/public/cpp/bindings",
+    "//sql",
+  ]
+}

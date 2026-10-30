@@ -1,0 +1,9 @@
+# Mojom do JS Call Hook (#0009). Gera:
+#   :mojom        -> variante C++ padrão (browser/content)
+#   :mojom_blink  -> variante Blink (renderer, estágio 2)
+import("//mojo/public/tools/bindings/mojom.gni")
+
+mojom("mojom") {
+  sources = [ "js_hook.mojom" ]
+  # Só primitivos/strings — sem public_deps.
+}
