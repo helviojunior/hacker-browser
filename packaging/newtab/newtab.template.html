@@ -43,10 +43,23 @@
       <h1 class="brand">{{BRAND_HTML}}</h1>
       <p class="tagline">Navegador de pesquisa em segurança — companheiro do seu proxy interceptador.</p>
       <p class="sub">{{BRAND}} {{VERSION}} · M4v3r1ck-Research</p>
-      <form class="search" action="https://duckduckgo.com/" method="GET">
-        <input type="text" name="q" placeholder="Pesquisar ou digitar uma URL" aria-label="Pesquisar">
+      <form class="search" id="hbForm">
+        <input id="hbQ" type="text" name="q" placeholder="Pesquisar ou digitar uma URL" aria-label="Pesquisar" autofocus>
         <button type="submit">Ir</button>
       </form>
+      <script>
+        // Mecanismo de busca PADRÃO do navegador (injetado pelo C++; respeita
+        // chrome://settings/search). URL-like vai direto; o resto vira busca.
+        var HB_SEARCH_TPL = "__HB_SEARCH_TPL__";
+        document.getElementById('hbForm').addEventListener('submit', function (e) {
+          e.preventDefault();
+          var q = (document.getElementById('hbQ').value || '').trim();
+          if (!q) return;
+          if (/^[a-z][a-z0-9+.\-]*:\/\//i.test(q)) { location.href = q; }
+          else if (/^[^\s.]+\.[^\s]{2,}($|\/)/.test(q)) { location.href = 'https://' + q; }
+          else { location.href = HB_SEARCH_TPL.replace('__HBQ__', encodeURIComponent(q)); }
+        });
+      </script>
     </div>
   </section>
   <footer>{{BRAND}} — New Tab</footer>

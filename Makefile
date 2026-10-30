@@ -122,14 +122,13 @@ all:			## Compila tudo que ESTE host suporta, em ./dist
 	@echo "==> Todas as plataformas: via CI (.github/workflows/build.yml, na Release)."
 	$(MAKE) $(ALL_TARGETS)
 
-local:			## Compila só a versão deste SO/arquitetura (host atual)
-			## Iteração rápida: FAST=1 make local (component build + sccache).
-			## OBS: alternar FAST força UM rebuild completo; depois os relinks
-			## incrementais caem de minutos p/ segundos.
+local:			## Build DEV do host — modo rápido por PADRÃO (component build +
+			## sccache): relinks incrementais em segundos. Release/CI (make all,
+			## make mac-x64) seguem component off. Força: FAST=0 make local.
 	@case "$(HOST_OS)" in \
-		Darwin) echo "==> local: mac-$(HOST_ARCH)"; $(MAKE) mac-$(HOST_ARCH) ;; \
-		Linux)  echo "==> local: linux-$(HOST_ARCH)"; $(MAKE) linux-$(HOST_ARCH) ;; \
-		MINGW*|MSYS*|CYGWIN*|Windows*) echo "==> local: win-$(HOST_ARCH)"; $(MAKE) win-$(HOST_ARCH) ;; \
+		Darwin) echo "==> local (fast): mac-$(HOST_ARCH)"; FAST=$${FAST:-1} $(MAKE) mac-$(HOST_ARCH) ;; \
+		Linux)  echo "==> local (fast): linux-$(HOST_ARCH)"; FAST=$${FAST:-1} $(MAKE) linux-$(HOST_ARCH) ;; \
+		MINGW*|MSYS*|CYGWIN*|Windows*) echo "==> local (fast): win-$(HOST_ARCH)"; FAST=$${FAST:-1} $(MAKE) win-$(HOST_ARCH) ;; \
 		*) echo "SO não reconhecido: $(HOST_OS) (use um alvo explícito)"; exit 1 ;; \
 	esac
 

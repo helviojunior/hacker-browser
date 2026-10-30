@@ -515,17 +515,42 @@ _NTP_BLOCK = '''  // >>> HACKER_BROWSER_NTP (docs/CUSTOM.md #0008) — New Tab P
   source->OverrideContentSecurityPolicy(
       network::mojom::CSPDirectiveName::StyleSrc, "style-src 'unsafe-inline' 'self';");
   source->OverrideContentSecurityPolicy(
+      network::mojom::CSPDirectiveName::ScriptSrc, "script-src 'unsafe-inline' 'self';");
+  source->OverrideContentSecurityPolicy(
       network::mojom::CSPDirectiveName::FormAction, "form-action https: 'self';");
+  // Mecanismo de busca PADRÃO do perfil (respeita chrome://settings/search).
+  // __HBQ__ é o placeholder do termo; o JS da página o troca pelo digitado.
+  std::string hb_search_tpl = "https://duckduckgo.com/?q=__HBQ__";
+  if (TemplateURLService* hb_turl =
+          TemplateURLServiceFactory::GetForProfile(profile)) {
+    if (const TemplateURL* hb_dsp = hb_turl->GetDefaultSearchProvider()) {
+      const TemplateURLRef& hb_ref = hb_dsp->url_ref();
+      if (hb_ref.SupportsReplacement(hb_turl->search_terms_data())) {
+        hb_search_tpl = hb_ref.ReplaceSearchTerms(
+            TemplateURLRef::SearchTermsArgs(u"__HBQ__"),
+            hb_turl->search_terms_data());
+      }
+    }
+  }
   source->SetRequestFilter(
       base::BindRepeating([](const std::string& path) {
         return path.empty() || path == "new_tab_page.html";
       }),
-      base::BindRepeating([](const std::string& path,
-                             content::WebUIDataSource::GotDataCallback callback) {
-        static constexpr char kHackerBrowserNtpHtml[] = R"HBNTP(__HTML__)HBNTP";
-        std::move(callback).Run(base::MakeRefCounted<base::RefCountedString>(
-            std::string(kHackerBrowserNtpHtml, sizeof(kHackerBrowserNtpHtml) - 1)));
-      }));
+      base::BindRepeating(
+          [](std::string search_tpl, const std::string& path,
+             content::WebUIDataSource::GotDataCallback callback) {
+            static constexpr char kHackerBrowserNtpHtml[] =
+                R"HBNTP(__HTML__)HBNTP";
+            std::string html(kHackerBrowserNtpHtml,
+                             sizeof(kHackerBrowserNtpHtml) - 1);
+            size_t hb_pos = html.find("__HB_SEARCH_TPL__");
+            if (hb_pos != std::string::npos) {
+              html.replace(hb_pos, 17, search_tpl);
+            }
+            std::move(callback).Run(
+                base::MakeRefCounted<base::RefCountedString>(std::move(html)));
+          },
+          hb_search_tpl));
   // <<< HACKER_BROWSER_NTP
 '''
 
@@ -548,6 +573,13 @@ def customize_newtab(brand: str, version: str) -> int:
     orig = NTP_UI.read_text(encoding='utf-8')
     text = _ensure_include(orig, '#include "base/memory/ref_counted_memory.h"', NTP_UI)
     text = _ensure_include(text, '#include "base/functional/bind.h"', NTP_UI)
+    text = _ensure_include(
+        text, '#include "chrome/browser/search_engines/template_url_service_factory.h"',
+        NTP_UI)
+    text = _ensure_include(
+        text, '#include "components/search_engines/template_url.h"', NTP_UI)
+    text = _ensure_include(
+        text, '#include "components/search_engines/template_url_service.h"', NTP_UI)
     block = _NTP_BLOCK.replace('__HTML__', html)
     text = _inject_after_sig(
         text, r'IDR_NEW_TAB_PAGE_NEW_TAB_PAGE_HTML\s*\);',
