@@ -71,6 +71,12 @@ APPICONSET = XCASSETS / 'AppIcon.appiconset'
 ASSETS_CAR = MAC_DIR / 'Assets.car'
 APPICON_SIZES = (16, 32, 64, 128, 256, 512, 1024)
 
+# SVG do produto (IDR_PRODUCT_LOGO_SVG) — usado pelos ícones pequenos da WebUI
+# (favicon de chrome://, logo do cabeçalho de settings, ícone "Sobre"). Fonte:
+# assets/logo/hacker-ico.svg (no padrão do Chromium: viewBox 256, sem w/h).
+LOGO_SVG = ROOT / 'assets' / 'logo' / 'hacker-ico.svg'
+PRODUCT_LOGO_SVG = THEME / 'chromium' / 'product_logo.svg'
+
 
 def _load() -> Image.Image:
     img = Image.open(LOGO).convert('RGBA')
@@ -161,6 +167,13 @@ def generate() -> int:
         count += 1
 
     count += _write_mac_asset_catalog(img)
+
+    # SVG do produto (ícones pequenos da WebUI).
+    if LOGO_SVG.is_file() and PRODUCT_LOGO_SVG.parent.is_dir():
+        data = LOGO_SVG.read_bytes()
+        if not PRODUCT_LOGO_SVG.is_file() or PRODUCT_LOGO_SVG.read_bytes() != data:
+            PRODUCT_LOGO_SVG.write_bytes(data)
+            count += 1
 
     return count
 
