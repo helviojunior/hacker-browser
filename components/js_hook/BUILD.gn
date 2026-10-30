@@ -12,6 +12,18 @@ source_set("common") {
   deps = [ "//components/prefs" ]
 }
 
+# Renderer: encoder de valores (#6) e, no estágio 2, o collector.
+source_set("renderer") {
+  sources = [
+    "renderer/js_hook_encoder.cc",
+    "renderer/js_hook_encoder.h",
+  ]
+  deps = [
+    "//base",
+    "//v8",
+  ]
+}
+
 # Serviço no browser: recebe os lotes via Mojo e grava no SQLite.
 source_set("browser") {
   sources = [
