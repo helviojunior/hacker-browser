@@ -19,13 +19,24 @@ DOCKER=${DOCKER:-docker}
 DMG_IMAGE=${DMG_IMAGE:-hacker-browser-dmg}
 
 OUT="$SRC/out/mac-$CPU"
-# O build do Chromium emite "Chromium.app" (ou "Google Chrome.app" num build
-# com branding Google). Pega o primeiro .app de nível raiz do out.
+# O build emite o app principal com o nome do produto ("$APP_NAME.app", pós
+# branding #0001) além de vários "<produto> Helper*.app". Preferimos o app
+# principal pelo nome; depois Chromium/Google Chrome; e, no fallback por glob,
+# NUNCA um bundle "Helper" (o glob ordena " Helper" (0x20) antes de ".app"
+# (0x2E), então um glob ingênuo pegaria o helper — foi o bug do DMG de 3 MB).
 APP=""
-for cand in "$OUT/Chromium.app" "$OUT"/*.app; do
+for cand in "$OUT/$APP_NAME.app" "$OUT/Chromium.app" "$OUT/Google Chrome.app"; do
     [ -d "$cand" ] && { APP="$cand"; break; }
 done
-[ -n "$APP" ] || { echo "nenhum .app em $OUT — rode o build antes" >&2; exit 1; }
+if [ -z "$APP" ]; then
+    for cand in "$OUT"/*.app; do
+        case "$(basename "$cand")" in
+            *" Helper"*) continue ;;
+        esac
+        [ -d "$cand" ] && { APP="$cand"; break; }
+    done
+fi
+[ -n "$APP" ] || { echo "nenhum .app principal em $OUT — rode o build antes" >&2; exit 1; }
 
 STAGE="$OUT/stage"
 rm -rf "$STAGE"; mkdir -p "$STAGE"

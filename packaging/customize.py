@@ -195,22 +195,29 @@ def customize_about(about: str) -> int:
 
 # -- #0003: User-Agent (user_agent_utils.cc) --------------------------------
 
-def _ua_block(template: str, suffix: str) -> str:
-    """Corpo C++ (com marcadores) que retorna o UA customizado."""
+def _ua_body(template: str, suffix: str) -> str:
+    """CORPO completo (entre as chaves) de GetUserAgent() com o UA customizado.
+
+    Substitui o corpo inteiro (via _replace_body) em vez de injetar um return
+    antecipado — assim não sobra 'dead code' (-Wunreachable-code) depois do
+    nosso return. Honra um --user-agent explícito antes de forçar a marca."""
     parts = template.split('{VERSION}')
     if len(parts) == 1:                           # sem placeholder de versão
-        expr = f'return {_cstr(template + suffix)};'
+        expr = f'  return {_cstr(template + suffix)};'
         decl = ''
     else:
         head = parts[0]
         tail = '{VERSION}'.join(parts[1:])        # tolera múltiplos {VERSION}
-        decl = '    const std::string v(version_info::GetVersionNumber());\n'
-        expr = f'return {_cstr(head)} + v + {_cstr(tail + suffix)};'
-    return (f'  {UA_MARK_BEGIN}\n'
-            f'  {{\n'
+        decl = '  const std::string v(version_info::GetVersionNumber());\n'
+        expr = f'  return {_cstr(head)} + v + {_cstr(tail + suffix)};'
+    return (f'\n  {UA_MARK_BEGIN}\n'
+            '  // Honra --user-agent explícito; senão força o UA da marca.\n'
+            '  std::optional<std::string> custom_ua = GetUserAgentFromCommandLine();\n'
+            '  if (custom_ua.has_value()) {\n'
+            '    return custom_ua.value();\n'
+            '  }\n'
             f'{decl}'
-            f'    {expr}\n'
-            f'  }}\n'
+            f'{expr}\n'
             f'  {UA_MARK_END}\n')
 
 
@@ -233,9 +240,15 @@ def customize_user_agent(template: str, suffix: str) -> int:
         raise CustomizeError(f'não encontrado: {UA_CC}')
     orig = UA_CC.read_text(encoding='utf-8')
     text = _ensure_version_info_include(orig)
-    text = _inject_after_sig(
+    # Troca o corpo inteiro de GetUserAgent() (sem dead code).
+    text = _replace_body(
         text, r'std::string\s+GetUserAgent\s*\([^;{]*\)\s*\{',
-        _ua_block(template, suffix), UA_MARK_BEGIN, UA_MARK_END, UA_CC)
+        _ua_body(template, suffix), 'GetUserAgent')
+    # GetUserAgentInternal() (ns anônimo) deixa de ser chamado -> evita
+    # -Wunused-function marcando-o [[maybe_unused]]. Idempotente.
+    text = re.sub(
+        r'(?<!\[\[maybe_unused\]\] )(?P<sig>std::string\s+GetUserAgentInternal\s*\(\s*\)\s*\{)',
+        r'[[maybe_unused]] \g<sig>', text, count=1)
     if text != orig:
         UA_CC.write_text(text, encoding='utf-8')
         return 1
@@ -254,10 +267,13 @@ def customize_ignore_cert_errors() -> int:
         f'  {CERT_MB}\n'
         '  // Aceitar qualquer certificado: força --ignore-certificate-errors\n'
         '  // em todos os processos. Gerado por packaging/customize.py.\n'
+        '  // Usa o literal da flag (switches::kIgnoreCertificateErrors vive em\n'
+        '  // components/network_session_configurator, fora do DEPS de chrome/app).\n'
         '  {\n'
+        '    constexpr char kHbIgnoreCertErrors[] = "ignore-certificate-errors";\n'
         '    base::CommandLine* hb_cl = base::CommandLine::ForCurrentProcess();\n'
-        '    if (!hb_cl->HasSwitch(switches::kIgnoreCertificateErrors)) {\n'
-        '      hb_cl->AppendSwitch(switches::kIgnoreCertificateErrors);\n'
+        '    if (!hb_cl->HasSwitch(kHbIgnoreCertErrors)) {\n'
+        '      hb_cl->AppendSwitch(kHbIgnoreCertErrors);\n'
         '    }\n'
         '  }\n'
         f'  {CERT_ME}\n')
