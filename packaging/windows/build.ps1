@@ -1,0 +1,243 @@
+<#
+.SYNOPSIS
+    Compila o Hacker Browser (Chromium customizado) no Windows nativo.
+
+.DESCRIPTION
+    Dois passos, nesta ordem:
+      1. Verifica a toolchain de build do Windows (Visual Studio C++, Windows
+         SDK + Debugging Tools, depot_tools, variaveis de ambiente e o checkout
+         do Chromium em .\src).
+      2. Faz o build: aplica as customizacoes (packaging\customize.py), gera o
+         out\win-<cpu>\args.gn, roda `gn gen` e `autoninja chrome mini_installer`.
+
+    E o caminho (A) do BUILD.md (maquina Windows nativa). Para cross-compile a
+    partir do Linux/Docker, veja o caminho (B) do BUILD.md.
+
+.PARAMETER Cpu
+    Arquitetura alvo: x64 (padrao) ou arm64.
+
+.PARAMETER CheckOnly
+    So executa o passo 1 (verificacao da toolchain) e sai.
+
+.PARAMETER Fast
+    Build de desenvolvimento (is_component_build=true + sccache se presente):
+    relinks incrementais em segundos. Sem esta flag, faz o build de release
+    (component off, framework monolitico).
+
+.PARAMETER Package
+    Apos o build, empacota em .\dist (.zip + setup.exe) via
+    packaging\windows\package.sh. Requer um shell POSIX com `zip` (Git Bash).
+
+.EXAMPLE
+    .\packaging\windows\build.ps1 -CheckOnly
+    .\packaging\windows\build.ps1 -Cpu x64
+    .\packaging\windows\build.ps1 -Cpu arm64 -Fast
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet('x64', 'arm64')]
+    [string]$Cpu = 'x64',
+    [switch]$CheckOnly,
+    [switch]$Fast,
+    [switch]$Package
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+# --- Caminhos do repo (o script vive em packaging\windows\) ------------------
+$Root       = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$Src        = Join-Path $Root 'src'
+$DepotTools = Join-Path $Root '.depot_tools'
+$OutDir     = "out\win-$Cpu"
+
+# depot_tools no INICIO do PATH (como faz o Makefile).
+if (Test-Path $DepotTools) {
+    $env:PATH = "$DepotTools;$env:PATH"
+}
+
+# --- Helpers de saida --------------------------------------------------------
+function Write-Step($msg) { Write-Host "`n==> $msg" -ForegroundColor Cyan }
+function Write-Ok($msg)   { Write-Host "  [ OK ] $msg" -ForegroundColor Green }
+function Write-Warn2($msg){ Write-Host "  [WARN] $msg" -ForegroundColor Yellow }
+function Write-Fail($msg) { Write-Host "  [FAIL] $msg" -ForegroundColor Red }
+
+$script:Problems = @()
+function Add-Problem($msg) { $script:Problems += $msg; Write-Fail $msg }
+
+# =============================================================================
+# PASSO 1 — Verificacao da toolchain
+# =============================================================================
+function Test-Toolchain {
+    Write-Step "Passo 1/2: verificando a toolchain de build do Windows ($Cpu)"
+
+    # 1. depot_tools (gn / autoninja / gclient / python3) no PATH.
+    foreach ($tool in 'gn', 'autoninja', 'gclient') {
+        $cmd = Get-Command "$tool" -ErrorAction SilentlyContinue
+        if ($cmd) { Write-Ok "$tool encontrado ($($cmd.Source))" }
+        else { Add-Problem "$tool nao esta no PATH. Clone o depot_tools e coloque-o no inicio do PATH (BUILD.md, Windows (A) passo 3)." }
+    }
+    $py = Get-Command 'python3' -ErrorAction SilentlyContinue
+    if (-not $py) { $py = Get-Command 'python' -ErrorAction SilentlyContinue }
+    if ($py) {
+        $pyver = & $py.Source --version 2>&1
+        Write-Ok "Python: $pyver ($($py.Source))"
+        if ($py.Source -notmatch [regex]::Escape($DepotTools)) {
+            Write-Warn2 "o python3 em uso nao e o do depot_tools; confira os App Execution Aliases (BUILD.md)."
+        }
+    } else { Add-Problem "python/python3 nao encontrado no PATH." }
+
+    # 2. Visual Studio com a toolchain C++ (via vswhere).
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    $vcComponent = 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64'
+    if ($Cpu -eq 'arm64') { $vcComponent = 'Microsoft.VisualStudio.Component.VC.Tools.ARM64' }
+    $vsInstall = $null
+    if (Test-Path $vswhere) {
+        $vsInstall = & $vswhere -latest -products * -requires $vcComponent -property installationPath 2>$null | Select-Object -First 1
+        if ($vsInstall) {
+            $vsVer = & $vswhere -latest -products * -requires $vcComponent -property catalog_productDisplayVersion 2>$null | Select-Object -First 1
+            Write-Ok "Visual Studio C++ ($Cpu): $vsInstall  (v$vsVer)"
+        } else {
+            Add-Problem "Visual Studio com o componente '$vcComponent' nao encontrado. Instale a workload 'Desktop development with C++' (BUILD.md, Windows (A) passo 1)."
+        }
+    } else {
+        Add-Problem "vswhere.exe nao encontrado; o Visual Studio nao parece instalado (BUILD.md, Windows (A) passo 1)."
+    }
+
+    # 3. Windows SDK + Debugging Tools (obrigatorio: PDBs com large pages).
+    $sdkKey = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Microsoft SDKs\Windows\v10.0'
+    $sdkRoot = $null
+    $sdkProp = Get-ItemProperty -Path $sdkKey -ErrorAction SilentlyContinue
+    if ($sdkProp -and ($sdkProp.PSObject.Properties.Name -contains 'InstallationFolder')) {
+        $sdkRoot = $sdkProp.InstallationFolder
+    }
+    if ($sdkRoot -and (Test-Path $sdkRoot)) {
+        $vers = @(Get-ChildItem (Join-Path $sdkRoot 'bin') -Directory -ErrorAction SilentlyContinue |
+                  Where-Object Name -like '10.*' | Select-Object -ExpandProperty Name)
+        if ($vers.Count) { Write-Ok "Windows 11 SDK: $($vers -join ', ')  ($sdkRoot)" }
+        else { Write-Warn2 "SDK encontrada em $sdkRoot, mas sem versoes 10.* em .\bin." }
+
+        $cdb = Join-Path $sdkRoot 'Debuggers\x64\cdb.exe'
+        if (Test-Path $cdb) {
+            Write-Ok "Debugging Tools for Windows presentes ($cdb)"
+        } else {
+            Add-Problem "Debugging Tools for Windows AUSENTES. Painel de Controle -> a SDK -> Alterar -> marque 'Debugging Tools for Windows' (BUILD.md, Windows (A) passo 2)."
+        }
+    } else {
+        Add-Problem "Windows 11 SDK nao encontrada no registro (BUILD.md, Windows (A) passo 2)."
+    }
+
+    # 4. Variaveis de ambiente — define defaults sensatos se faltarem.
+    if ($env:DEPOT_TOOLS_WIN_TOOLCHAIN -eq '0') {
+        Write-Ok "DEPOT_TOOLS_WIN_TOOLCHAIN=0 (usa o Visual Studio local)"
+    } else {
+        $env:DEPOT_TOOLS_WIN_TOOLCHAIN = '0'
+        Write-Warn2 "DEPOT_TOOLS_WIN_TOOLCHAIN nao era 0; definido para 0 nesta sessao. Torne-o permanente (setx) p/ builds futuros."
+    }
+    if ($env:vs2022_install -and (Test-Path $env:vs2022_install)) {
+        Write-Ok "vs2022_install=$($env:vs2022_install)"
+    } elseif ($vsInstall) {
+        $env:vs2022_install = $vsInstall
+        Write-Warn2 "vs2022_install nao estava setado; usando $vsInstall nesta sessao (torne permanente com setx)."
+    }
+
+    # 5. Checkout do Chromium.
+    if (Test-Path (Join-Path $Src 'BUILD.gn')) {
+        Write-Ok "checkout do Chromium presente (.\src)"
+    } else {
+        Add-Problem ".\src vazio. Rode 'make bootstrap' (ou 'fetch chromium') antes — BUILD.md, Windows (A) passo 4."
+    }
+
+    if ($script:Problems.Count) {
+        Write-Host "`n==> Toolchain INCOMPLETA: $($script:Problems.Count) problema(s) acima. Resolva e rode de novo." -ForegroundColor Red
+        return $false
+    }
+    Write-Host "`n==> Toolchain OK." -ForegroundColor Green
+    return $true
+}
+
+# =============================================================================
+# PASSO 2 — Build
+# =============================================================================
+function Invoke-Build {
+    Write-Step "Passo 2/2: build de $Cpu (out\win-$Cpu)"
+
+    # Customizacoes do navegador (idempotente; reaplica branding/UA/#0009/#0010).
+    if ($env:SKIP_CUSTOMIZE) {
+        Write-Warn2 "SKIP_CUSTOMIZE setado: pulando packaging\customize.py"
+    } else {
+        Write-Host "  aplicando packaging\customize.py"
+        & python3 (Join-Path $Root 'packaging\customize.py')
+        if ($LASTEXITCODE -ne 0) { throw "customize.py falhou (exit $LASTEXITCODE)" }
+    }
+
+    $absOut = Join-Path $Src $OutDir
+    New-Item -ItemType Directory -Force -Path $absOut | Out-Null
+
+    # args.gn: base (igual ao packaging/build.sh) + packaging\gn\args.gn + GN_ARGS.
+    $lines = @(
+        '# GERADO por packaging\windows\build.ps1 - nao edite a mao.'
+        'is_debug = false'
+        $(if ($Fast) { 'is_component_build = true' } else { 'is_component_build = false' })
+        'symbol_level = 0'
+        'target_os = "win"'
+        "target_cpu = `"$Cpu`""
+    )
+    if ($Fast -and (Get-Command sccache -ErrorAction SilentlyContinue)) {
+        $lines += 'cc_wrapper = "sccache"'
+        if (-not $env:SCCACHE_CACHE_SIZE) { $env:SCCACHE_CACHE_SIZE = '60G' }
+    }
+    $baseArgs = Join-Path $Root 'packaging\gn\args.gn'
+    if (Test-Path $baseArgs) {
+        $lines += '# --- packaging\gn\args.gn ---'
+        $lines += (Get-Content $baseArgs)
+    }
+    if ($env:GN_ARGS) {
+        $lines += '# --- GN_ARGS (ambiente) ---'
+        $lines += $env:GN_ARGS
+    }
+    Set-Content -Path (Join-Path $absOut 'args.gn') -Value $lines -Encoding ascii
+
+    Push-Location $Src
+    try {
+        Write-Host "  gn gen $OutDir"
+        & gn gen $OutDir
+        if ($LASTEXITCODE -ne 0) { throw "gn gen falhou (exit $LASTEXITCODE)" }
+
+        Write-Host "  autoninja -C $OutDir chrome mini_installer"
+        & autoninja -C $OutDir chrome mini_installer
+        if ($LASTEXITCODE -ne 0) { throw "autoninja falhou (exit $LASTEXITCODE)" }
+    } finally {
+        Pop-Location
+    }
+
+    Write-Ok "build pronto: $absOut\chrome.exe"
+    if (Test-Path (Join-Path $absOut 'mini_installer.exe')) {
+        Write-Ok "instalador: $absOut\mini_installer.exe"
+    }
+
+    if ($Package) {
+        Write-Step "empacotando (.zip + setup.exe) em .\dist"
+        $sh = Get-Command 'sh' -ErrorAction SilentlyContinue
+        if (-not $sh) {
+            Write-Warn2 "'sh' nao encontrado (precisa de Git Bash/MSYS). Pulei o empacotamento; copie manualmente de $absOut."
+        } else {
+            $env:ROOT = $Root; $env:SRC = $Src; $env:DIST = (Join-Path $Root 'dist')
+            $env:PKG_NAME = 'hacker-browser'
+            $env:VERSION = (Get-Content (Join-Path $Root 'VERSION') -ErrorAction SilentlyContinue | Select-Object -First 1)
+            if (-not $env:VERSION) { $env:VERSION = '0.0.0-dev' }
+            & $sh.Source (Join-Path $Root 'packaging\windows\package.sh') $Cpu
+            if ($LASTEXITCODE -ne 0) { throw "package.sh falhou (exit $LASTEXITCODE)" }
+        }
+    }
+}
+
+# =============================================================================
+# Main
+# =============================================================================
+Write-Host "Hacker Browser - build Windows ($Cpu)  root=$Root" -ForegroundColor Magenta
+
+if (-not (Test-Toolchain)) { exit 1 }
+if ($CheckOnly) { Write-Host "`n(-CheckOnly: nada a compilar)"; exit 0 }
+Invoke-Build
+Write-Host "`n==> Concluido." -ForegroundColor Green

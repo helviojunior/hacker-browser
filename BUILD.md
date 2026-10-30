@@ -177,6 +177,18 @@ Windows** para empacotar a toolchain MSVC).
 
 ### Windows (A): máquina Windows nativa
 
+> 🚀 **Atalho:** depois de instalar o VS + SDK (passos 1–2) e o `depot_tools`
+> (passo 3) e de ter o checkout (passo 4), o script
+> [`packaging/windows/build.ps1`](packaging/windows/build.ps1) faz os passos
+> 5–6 (verifica a toolchain e compila):
+>
+> ```powershell
+> .\packaging\windows\build.ps1 -CheckOnly        # só verifica a toolchain
+> .\packaging\windows\build.ps1 -Cpu x64          # verifica e compila (release)
+> .\packaging\windows\build.ps1 -Cpu arm64 -Fast  # build DEV (component) p/ arm64
+> .\packaging\windows\build.ps1 -Cpu x64 -Package # compila e gera .zip/.exe em dist\
+> ```
+
 Passo a passo completo, do zero, num Windows 10/11 x64 (ou arm64).
 
 **1. Visual Studio 2022 (≥17.0.0)** — a Community Edition serve. O Chromium
