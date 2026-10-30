@@ -129,6 +129,10 @@ SETTINGS_MAIN_TS = SETTINGS_DIR / 'settings_main' / 'settings_main.ts'
 SETTINGS_BUILD = SETTINGS_DIR / 'BUILD.gn'
 SETTINGS_STRINGS_PROVIDER = (SRC / 'chrome' / 'browser' / 'ui' / 'webui'
                              / 'settings' / 'settings_localized_strings_provider.cc')
+PREFS_UTIL = (SRC / 'chrome' / 'browser' / 'extensions' / 'api'
+              / 'settings_private' / 'prefs_util.cc')
+JS_HOOK_PREFS_MB = '// >>> HACKER_BROWSER_JS_HOOK_PREFS (docs/CUSTOM.md #0009)'
+JS_HOOK_PREFS_ME = '// <<< HACKER_BROWSER_JS_HOOK_PREFS'
 
 
 class CustomizeError(RuntimeError):
@@ -245,23 +249,26 @@ def customize_about(about: str) -> int:
     block = re.compile(
         r'(<message name="IDS_ABOUT_VERSION_COPYRIGHT".*?>)(.*?)(</message>)',
         re.DOTALL)
-    m = block.search(text)
-    if not m:
+    if not block.search(text):
         raise CustomizeError(
             f'{STRINGS_GRD}: IDS_ABOUT_VERSION_COPYRIGHT não encontrada (âncora mudou?)')
-    body = m.group(2)
-    new_body = body
-    if holder:   # troca o titular após o ano (mantém o placeholder de ano dinâmico)
-        new_body = re.sub(
-            r'(</ph>)[^.]*?(\.\s*All [Rr]ights [Rr]eserved)',
-            lambda mm: f'{mm.group(1)} {holder}{mm.group(2)}',
-            new_body, count=1, flags=re.DOTALL)
-    if note and note not in new_body:   # acrescenta a(s) linha(s) "Customized by"
-        new_body = new_body.rstrip() + f' {note}\n      '
-    if new_body == body:
+
+    def _xform(mm):   # aplica a TODAS as ocorrências (há ramos then/else por
+        body = mm.group(2)                        # branding; o build usa o else)
+        nb = body
+        if holder:    # titular após o ano (mantém o placeholder de ano dinâmico)
+            nb = re.sub(
+                r'(</ph>)[^.]*?(\.\s*All [Rr]ights [Rr]eserved)',
+                lambda x: f'{x.group(1)} {holder}{x.group(2)}',
+                nb, count=1, flags=re.DOTALL)
+        if note and note not in nb:               # linha "Customized by ..."
+            nb = nb.rstrip() + f' {note}\n      '
+        return mm.group(1) + nb + mm.group(3)
+
+    new_text = block.sub(_xform, text)
+    if new_text == text:
         return 0                                  # idempotente
-    text = text[:m.start(2)] + new_body + text[m.end(2):]
-    STRINGS_GRD.write_text(text, encoding='utf-8')
+    STRINGS_GRD.write_text(new_text, encoding='utf-8')
     return 1
 
 
@@ -1094,6 +1101,32 @@ def _js_hook_settings() -> int:
         sp = sp.replace(call_anchor, call_anchor + '  AddHookStrings(html_source);\n', 1)
         SETTINGS_STRINGS_PROVIDER.write_text(sp, encoding='utf-8')
         changes += 1
+
+    # (h) allowlist do settingsPrivate: sem isso a UI de settings NÃO lê nem
+    #     escreve as prefs (o toggle não persiste e o "Add" da lista não faz
+    #     nada — era o bug do botão Add).
+    pu = PREFS_UTIL.read_text(encoding='utf-8')
+    orig_pu = pu
+    pu = _ensure_include(
+        pu, '#include "components/hacker_js_hook/common/js_hook_prefs.h"', PREFS_UTIL)
+    if 'HACKER_BROWSER_JS_HOOK_PREFS' not in pu:
+        anchor = '  s_allowlist = new PrefsUtil::TypedPrefMap();\n'
+        if anchor not in pu:
+            raise CustomizeError(f'{PREFS_UTIL}: âncora do allowlist não encontrada')
+        block = (
+            f'  {JS_HOOK_PREFS_MB}\n'
+            '  (*s_allowlist)[hacker_js_hook::prefs::kEnabled] =\n'
+            '      settings_api::PrefType::kBoolean;\n'
+            '  (*s_allowlist)[hacker_js_hook::prefs::kMonitoredUrls] =\n'
+            '      settings_api::PrefType::kList;\n'
+            '  (*s_allowlist)[hacker_js_hook::prefs::kExportKeys] =\n'
+            '      settings_api::PrefType::kBoolean;\n'
+            f'  {JS_HOOK_PREFS_ME}\n')
+        pu = pu.replace(anchor, anchor + block, 1)
+    if pu != orig_pu:
+        PREFS_UTIL.write_text(pu, encoding='utf-8')
+        changes += 1
+
     return changes
 
 

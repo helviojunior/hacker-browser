@@ -177,11 +177,12 @@ def dmg_background(scale=1, app_name='Hacker Browser') -> Image.Image:
     img = Image.new('RGBA', (w * k, h * k), (255, 255, 255, 255))
     draw = ImageDraw.Draw(img)
 
-    # Logo pequeno no topo (recortado rente) + nome do app, ambos ACIMA da
-    # faixa "INSTALLATION" (y=148) para nunca ficar atrás dos textos/ícones.
-    _paste_center(img, _fit(mark(), 84 * k), (w / 2 * k, 58 * k))
-    draw.text((w / 2 * k, 116 * k), app_name, font=_font(_FONTS_BOLD, 28 * k),
-              fill=INK, anchor='mm')
+    # Logo BEM pequeno no canto superior DIREITO (recortado rente), só como
+    # marca — fora do caminho dos textos/ícones. Nome do app à esquerda.
+    logo = _fit(mark(), 56 * k)
+    img.alpha_composite(logo, ((w - 20) * k - logo.width, 16 * k))
+    draw.text((40 * k, 40 * k), app_name, font=_font(_FONTS_BOLD, 26 * k),
+              fill=INK, anchor='lm')
 
     bar_top, bar_bottom = 148, 178
     draw.rectangle((40 * k, bar_top * k, (w - 40) * k, bar_bottom * k), fill=INK)
