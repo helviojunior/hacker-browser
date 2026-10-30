@@ -96,7 +96,7 @@ def _fit(img, box):
 
 def _paste_center(canvas, img, center=None):
     cx, cy = center or (canvas.width // 2, canvas.height // 2)
-    canvas.alpha_composite(img, (cx - img.width // 2, cy - img.height // 2))
+    canvas.alpha_composite(img, (round(cx - img.width / 2), round(cy - img.height / 2)))
 
 
 def app_icon(size=1024) -> Image.Image:
@@ -177,13 +177,11 @@ def dmg_background(scale=1, app_name='Hacker Browser') -> Image.Image:
     img = Image.new('RGBA', (w * k, h * k), (255, 255, 255, 255))
     draw = ImageDraw.Draw(img)
 
-    if LOGO.is_file():
-        logo = _fit(Image.open(LOGO).convert('RGBA'), 330 * k)
-        img.alpha_composite(logo, ((w * k - logo.width) // 2, 34 * k))
-    else:
-        _paste_center(img, _fit(mark(), 92 * k), (w / 2 * k, 70 * k))
-        draw.text((w / 2 * k, 118 * k), app_name, font=_font(_FONTS_BOLD, 30 * k),
-                  fill=INK, anchor='mm')
+    # Logo pequeno no topo (recortado rente) + nome do app, ambos ACIMA da
+    # faixa "INSTALLATION" (y=148) para nunca ficar atrás dos textos/ícones.
+    _paste_center(img, _fit(mark(), 84 * k), (w / 2 * k, 58 * k))
+    draw.text((w / 2 * k, 116 * k), app_name, font=_font(_FONTS_BOLD, 28 * k),
+              fill=INK, anchor='mm')
 
     bar_top, bar_bottom = 148, 178
     draw.rectangle((40 * k, bar_top * k, (w - 40) * k, bar_bottom * k), fill=INK)

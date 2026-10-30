@@ -33,6 +33,10 @@ UA_CC = SRC / 'components' / 'embedder_support' / 'user_agent_utils.cc'
 UA_MARK_BEGIN = '// >>> HACKER_BROWSER_UA (docs/CUSTOM.md #0003) — gerado por packaging/customize.py'
 UA_MARK_END = '// <<< HACKER_BROWSER_UA'
 
+# #0001b — nome do produto na UI (IDS_PRODUCT_NAME) + tagline do primeiro uso
+PROFILES_GRDP = SRC / 'chrome' / 'app' / 'profiles_strings.grdp'
+FRE_TAGLINE = 'Hacker Browser helps you to be unstoppable'
+
 # #0004 — aceitar qualquer certificado
 CHROME_MAIN_DELEGATE = SRC / 'chrome' / 'app' / 'chrome_main_delegate.cc'
 BAD_FLAGS = SRC / 'chrome' / 'browser' / 'ui' / 'startup' / 'bad_flags_prompt.cc'
@@ -245,6 +249,39 @@ def customize_about(about: str) -> int:
     text = text[:m.start(2)] + new_body + text[m.end(2):]
     STRINGS_GRD.write_text(text, encoding='utf-8')
     return 1
+
+
+# -- #0001b: nome do produto na UI + tagline do primeiro uso ----------------
+
+def customize_product_name(brand: str) -> int:
+    """Troca o nome do produto 'Chromium' -> BRAND nas strings de UI. A maioria
+    da UI ('About X', 'Start X', 'Get help with X', títulos de janela) usa o
+    placeholder de IDS_PRODUCT_NAME/IDS_SHORT_PRODUCT_NAME, então trocar o corpo
+    dessas mensagens cobre quase tudo. NÃO mexe em 'The Chromium Authors' nem
+    nos links do projeto Chromium (ver #0002)."""
+    changes = 0
+    grd = STRINGS_GRD.read_text(encoding='utf-8')
+    orig = grd
+    # Corpo das mensagens de nome do produto (ramo Chromium; o ramo
+    # chrome-for-testing tem outro conteúdo e não casa).
+    for ids in ('IDS_PRODUCT_NAME', 'IDS_SHORT_PRODUCT_NAME'):
+        grd = re.sub(
+            r'(<message name="' + ids + r'"[^>]*>\s*)Chromium(\s*</message>)',
+            r'\g<1>' + brand + r'\g<2>', grd)
+    # Telas de boas-vindas / primeiro uso.
+    grd = grd.replace('Welcome to Chromium', f'Welcome to {brand}')
+    if grd != orig:
+        STRINGS_GRD.write_text(grd, encoding='utf-8')
+        changes += 1
+
+    # Tagline do primeiro uso (IDS_FRE_WELCOME_TITLE) — algo inspirador.
+    if PROFILES_GRDP.is_file():
+        gp = PROFILES_GRDP.read_text(encoding='utf-8')
+        if 'The browser that gets more done' in gp:
+            gp = gp.replace('The browser that gets more done', FRE_TAGLINE)
+            PROFILES_GRDP.write_text(gp, encoding='utf-8')
+            changes += 1
+    return changes
 
 
 # -- #0003: User-Agent (user_agent_utils.cc) --------------------------------
@@ -917,6 +954,7 @@ def main() -> int:
 
     n_brand = customize_branding(brand, bundle_id)
     n_about = customize_about(about)
+    n_pname = customize_product_name(brand)
     n_ua = customize_user_agent(ua, ua_suffix)
     n_cert = customize_ignore_cert_errors()
     n_hsts = customize_disable_hsts()
@@ -924,9 +962,9 @@ def main() -> int:
     n_newtab = customize_newtab(brand, version)
     n_icons = customize_icons()
     n_jshook = customize_js_hook()
-    print(f'==> OK — branding:{n_brand} about:{n_about} user-agent:{n_ua} '
-          f'cert:{n_cert} hsts:{n_hsts} ui-tls:{n_ui} newtab:{n_newtab} '
-          f'ícones:{n_icons} js-hook:{n_jshook}')
+    print(f'==> OK — branding:{n_brand} about:{n_about} product-name:{n_pname} '
+          f'user-agent:{n_ua} cert:{n_cert} hsts:{n_hsts} ui-tls:{n_ui} '
+          f'newtab:{n_newtab} ícones:{n_icons} js-hook:{n_jshook}')
     return 0
 
 

@@ -14,11 +14,16 @@ NÃO cobertos (precisam de tratamento à parte; ver docs/CUSTOM.md #0007):
   - product_logo_name_*.png  (wordmark de texto "Chromium")
   - product_logo_32.xpm      (XPM; o Pillow não grava de forma confiável)
   - product_logo_animation.svg (throbber vetorial)
-  - mac/Assets.xcassets · AppIcon.icon · Assets.car (ícone do macOS 26 / Icon
-    Composer; o app.icns cobre a maioria dos casos)
+  - product_logo_name_*.png  (wordmark de texto "Chromium")
+
+O ícone do macOS 26 (mac/Assets.car, pré-compilado e empacotado pelo build) É
+coberto: regeneramos o AppIcon.appiconset da logo e recompilamos com actool.
 """
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from PIL import Image
@@ -55,6 +60,17 @@ ICO_TARGET = 'chromium/win/chromium.ico'
 ICNS_SIZES = (16, 32, 64, 128, 256, 512, 1024)
 ICO_SIZES = (16, 24, 32, 48, 64, 128, 256)
 
+# macOS 26: o build empacota um Assets.car PRÉ-COMPILADO (chrome/BUILD.gn
+# chrome_asset_catalog) que tem precedência sobre o app.icns. Regeneramos os
+# PNGs do AppIcon.appiconset a partir da logo e recompilamos o Assets.car com
+# actool. (O AppIcon.icon/Icon Composer do upstream é ignorado — compilamos só
+# o .xcassets, resultando num ícone plano com a NOSSA logo.)
+MAC_DIR = THEME / 'chromium' / 'mac'
+XCASSETS = MAC_DIR / 'Assets.xcassets'
+APPICONSET = XCASSETS / 'AppIcon.appiconset'
+ASSETS_CAR = MAC_DIR / 'Assets.car'
+APPICON_SIZES = (16, 32, 64, 128, 256, 512, 1024)
+
 
 def _load() -> Image.Image:
     img = Image.open(LOGO).convert('RGBA')
@@ -68,6 +84,36 @@ def _load() -> Image.Image:
 
 def _resized(img: Image.Image, n: int) -> Image.Image:
     return img.resize((n, n), Image.Resampling.LANCZOS)
+
+
+def _write_mac_asset_catalog(img: Image.Image) -> int:
+    """Regenera o AppIcon.appiconset da logo e recompila o Assets.car (actool).
+    No-op fora do macOS ou sem actool/xcassets."""
+    if sys.platform != 'darwin' or not APPICONSET.is_dir():
+        return 0
+    try:
+        subprocess.run(['xcrun', '--find', 'actool'], capture_output=True,
+                       check=True)
+    except Exception:
+        print('aviso: actool indisponível — Assets.car não atualizado',
+              file=sys.stderr)
+        return 0
+    for n in APPICON_SIZES:
+        _resized(img, n).save(APPICONSET / f'appicon_{n}.png', format='PNG')
+    with tempfile.TemporaryDirectory() as tmp:
+        plist = Path(tmp) / 'partial.plist'
+        r = subprocess.run(
+            ['xcrun', 'actool', '--compile', tmp, '--app-icon', 'AppIcon',
+             '--platform', 'macosx', '--minimum-deployment-target', '11.0',
+             '--target-device', 'mac', '--output-partial-info-plist', str(plist),
+             str(XCASSETS)], capture_output=True, text=True)
+        car = Path(tmp) / 'Assets.car'
+        if r.returncode != 0 or not car.is_file():
+            print('aviso: actool falhou; Assets.car mantido:\n',
+                  r.stderr[-400:], file=sys.stderr)
+            return 0
+        shutil.copyfile(car, ASSETS_CAR)
+    return 1
 
 
 def _mono(img: Image.Image, n: int) -> Image.Image:
@@ -113,6 +159,8 @@ def generate() -> int:
         _resized(img, max(ICO_SIZES)).save(ico, format='ICO',
                                            sizes=[(n, n) for n in ICO_SIZES])
         count += 1
+
+    count += _write_mac_asset_catalog(img)
 
     return count
 
