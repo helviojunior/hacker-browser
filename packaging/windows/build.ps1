@@ -106,7 +106,7 @@ function Resolve-Python {
 $script:Python = $null
 
 # =============================================================================
-# PASSO 1 — Verificacao da toolchain
+# PASSO 1 - Verificacao da toolchain
 # =============================================================================
 function Test-Toolchain {
     Write-Step "Passo 1/2: verificando a toolchain de build do Windows ($Cpu)"
@@ -175,7 +175,7 @@ function Test-Toolchain {
                 if (Test-Path $inc) {
                     Write-Ok "SDK exigida pelo checkout ($reqSdk) instalada"
                 } else {
-                    Add-Problem "SDK $reqSdk exigida por ESTE checkout, mas falta '$inc'. Instale a Windows 11 SDK $reqSdk completa (nao so as Debugging Tools) — BUILD.md, Windows (A) passo 2."
+                    Add-Problem "SDK $reqSdk exigida por ESTE checkout, mas falta '$inc'. Instale a Windows 11 SDK $reqSdk completa (nao so as Debugging Tools) - BUILD.md, Windows (A) passo 2."
                 }
             }
         }
@@ -183,7 +183,7 @@ function Test-Toolchain {
         Add-Problem "Windows 11 SDK nao encontrada no registro (BUILD.md, Windows (A) passo 2)."
     }
 
-    # 4. Variaveis de ambiente — define defaults sensatos se faltarem.
+    # 4. Variaveis de ambiente - define defaults sensatos se faltarem.
     if ($env:DEPOT_TOOLS_WIN_TOOLCHAIN -eq '0') {
         Write-Ok "DEPOT_TOOLS_WIN_TOOLCHAIN=0 (usa o Visual Studio local)"
     } else {
@@ -209,7 +209,7 @@ function Test-Toolchain {
     if (Test-Path (Join-Path $Src 'BUILD.gn')) {
         Write-Ok "checkout do Chromium presente (.\src)"
     } else {
-        Add-Problem ".\src vazio. Rode '.\packaging\windows\build.ps1 -Bootstrap' antes (no Windows; 'make bootstrap' e so Unix) — BUILD.md, Windows (A) passo 4."
+        Add-Problem ".\src vazio. Rode '.\packaging\windows\build.ps1 -Bootstrap' antes (no Windows; 'make bootstrap' e so Unix) - BUILD.md, Windows (A) passo 4."
     }
 
     if ($script:Problems.Count) {
@@ -221,7 +221,7 @@ function Test-Toolchain {
 }
 
 # =============================================================================
-# PASSO 2 — Build
+# PASSO 2 - Build
 # =============================================================================
 function Invoke-Build {
     Write-Step "Passo 2/2: build de $Cpu (out\win-$Cpu)"
@@ -309,7 +309,7 @@ function Invoke-Build {
 }
 
 # =============================================================================
-# BOOTSTRAP — depot_tools + fetch chromium (equivalente ao `make bootstrap`,
+# BOOTSTRAP - depot_tools + fetch chromium (equivalente ao `make bootstrap`,
 # que e so Unix). Demora HORAS e ocupa ~100 GB.
 # =============================================================================
 function Invoke-Bootstrap {
@@ -357,11 +357,11 @@ function Invoke-Bootstrap {
 
     # 3. Garante o codigo em .\src. `fetch` cria .\src e o .gclient; mas se ja
     #    existe um .gclient (ex.: fetch anterior, src depois removido), o `fetch`
-    #    recusa ("'.gclient' file already exists") — ai populamos via gclient sync.
+    #    recusa ("'.gclient' file already exists") - ai populamos via gclient sync.
     if (Test-Path (Join-Path $Src 'build\vs_toolchain.py')) {
-        Write-Ok "checkout ja presente (.\src) — pulando o fetch"
+        Write-Ok "checkout ja presente (.\src) - pulando o fetch"
     } elseif (Test-Path (Join-Path $Root '.gclient')) {
-        Write-Warn2 ".gclient ja existe mas .\src esta ausente/incompleto — usando 'gclient sync'."
+        Write-Warn2 ".gclient ja existe mas .\src esta ausente/incompleto - usando 'gclient sync'."
         Push-Location $Root
         try {
             & gclient sync -D --nohooks --with_branch_heads --with_tags
