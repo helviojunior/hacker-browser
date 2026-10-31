@@ -66,7 +66,7 @@ ALL_TARGETS := win-x64 win-arm64
 OTHER_HINT  := Linux e macOS precisam ser compilados nos próprios hosts.
 endif
 
-.PHONY: help default bootstrap sync check-src customize all local \
+.PHONY: help default bootstrap sync check-src customize pydeps all local \
         linux-x64 linux-arm64 win-x64 win-arm64 mac-x64 mac-arm64 \
         dmg-builder preview-dmg clean clean-out distclean
 
@@ -101,11 +101,17 @@ bootstrap:		## Baixa o depot_tools e o fonte do Chromium em ./src (demora/gigant
 		cd "$(ROOT)" && fetch --nohooks $(FETCH_HIST) chromium; \
 	else echo "==> ./src já populado"; fi
 	cd "$(ROOT)" && gclient runhooks
+	$(MAKE) pydeps
+
+# Dependências Python do host (Pillow p/ ícones/NTP). Instala no mesmo python3
+# usado pelo customize.py. Idempotente (pip pula o que já está satisfeito).
+pydeps:			## Instala as dependências Python do host (packaging/requirements.txt)
+	$(PYTHON) -m pip install -r packaging/requirements.txt
 
 sync:			## Atualiza o checkout (gclient sync -D)
 	cd "$(ROOT)" && gclient sync -D
 
-customize: check-src	## (Re)aplica as customizações (branding/UA) no fonte em ./src
+customize: check-src pydeps	## (Re)aplica as customizações (branding/UA) no fonte em ./src
 	$(PYTHON) packaging/customize.py
 
 check-src:

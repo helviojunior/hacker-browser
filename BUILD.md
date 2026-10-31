@@ -29,6 +29,11 @@ Por isso `make all` monta só o que o **host atual** suporta e avisa o resto.
 
 - **Python 3**, **Git** e **~100 GB livres** (checkout + build). Use **NTFS** no
   Windows (FAT32 falha: alguns packfiles do Git passam de 4 GB).
+- **Dependências Python do host** (só **Pillow**, para ícones/NTP) — listadas em
+  [`packaging/requirements.txt`](packaging/requirements.txt) e instaladas
+  automaticamente pelo `make bootstrap`/`make pydeps` e pelos builds
+  (`packaging/build.sh` e `build.ps1` só instalam se faltar). Manual:
+  `make pydeps` ou `python3 -m pip install -r packaging/requirements.txt`.
 - **RAM:** mínimo 8 GB; **>16 GB recomendado** (64 GB "não é exagero" para links
   rápidos).
 - O **`depot_tools`** (traz `gn`, `autoninja`/`siso`, `gclient`, `fetch`) é

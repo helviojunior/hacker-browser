@@ -1,0 +1,10 @@
+# Dependências Python do HOST para o ferramental de build/empacotamento do
+# Hacker Browser. Instaladas pelo `make pydeps` / `make bootstrap` e, de forma
+# preguiçosa, pelos builds (packaging/build.sh e packaging/windows/build.ps1).
+#
+# Observação: os scripts de arte do .dmg (packaging/macos/art.py, dmg.py) rodam
+# DENTRO do container Docker e têm as suas deps no packaging/macos/Dockerfile —
+# não aqui.
+
+# Geração de ícones (packaging/icons.py) e da New Tab Page (packaging/customize.py).
+Pillow>=10

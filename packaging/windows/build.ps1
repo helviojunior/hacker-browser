@@ -230,9 +230,19 @@ function Invoke-Build {
     if ($env:SKIP_CUSTOMIZE) {
         Write-Warn2 "SKIP_CUSTOMIZE setado: pulando packaging\customize.py"
     } else {
-        Write-Host "  aplicando packaging\customize.py"
         if (-not $script:Python) { $script:Python = Resolve-Python }
         if (-not $script:Python) { throw "python3 nao encontrado para rodar customize.py (rode -Bootstrap)" }
+
+        # Dependencias Python do host (Pillow p/ icones/NTP). So instala se
+        # faltar, no mesmo python3 que roda o customize.py.
+        & $script:Python -c "import PIL" 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "  instalando dependencias Python (packaging\requirements.txt)"
+            & $script:Python -m pip install -r (Join-Path $Root 'packaging\requirements.txt')
+            if ($LASTEXITCODE -ne 0) { Write-Warn2 "falha ao instalar deps Python; icones/NTP podem ser pulados" }
+        }
+
+        Write-Host "  aplicando packaging\customize.py"
         & $script:Python (Join-Path $Root 'packaging\customize.py')
         if ($LASTEXITCODE -ne 0) { throw "customize.py falhou (exit $LASTEXITCODE)" }
     }

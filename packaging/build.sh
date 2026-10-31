@@ -60,6 +60,14 @@ if command -v sccache >/dev/null 2>&1; then
     export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-60G}"
 fi
 
+# Dependências Python do host (Pillow p/ ícones/NTP). Só instala se faltar, para
+# não bater na rede em todo build — e no mesmo python3 que roda o customize.py.
+if ! python3 -c 'import PIL' >/dev/null 2>&1; then
+    echo "==> [$OS-$CPU] instalando dependências Python (packaging/requirements.txt)"
+    python3 -m pip install -r "$ROOT/packaging/requirements.txt" || \
+        echo "WARN: falha ao instalar deps Python; ícones/NTP podem ser pulados"
+fi
+
 # Customizações do navegador (branding/UA) a partir dos arquivos da raiz.
 # Reaplicadas a cada build para sobreviver a um `make sync`. SKIP_CUSTOMIZE=1 pula.
 if [ -z "${SKIP_CUSTOMIZE:-}" ]; then
