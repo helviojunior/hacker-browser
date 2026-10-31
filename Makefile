@@ -128,13 +128,15 @@ all:			## Compila tudo que ESTE host suporta, em ./dist
 	@echo "==> Todas as plataformas: via CI (.github/workflows/build.yml, na Release)."
 	$(MAKE) $(ALL_TARGETS)
 
-local:			## Build DEV do host — modo rápido por PADRÃO (component build +
-			## sccache): relinks incrementais em segundos. Release/CI (make all,
-			## make mac-x64) seguem component off. Força: FAST=0 make local.
-	@case "$(HOST_OS)" in \
-		Darwin) echo "==> local (fast): mac-$(HOST_ARCH)"; FAST=$${FAST:-1} $(MAKE) mac-$(HOST_ARCH) ;; \
-		Linux)  echo "==> local (fast): linux-$(HOST_ARCH)"; FAST=$${FAST:-1} $(MAKE) linux-$(HOST_ARCH) ;; \
-		MINGW*|MSYS*|CYGWIN*|Windows*) echo "==> local (fast): win-$(HOST_ARCH)"; FAST=$${FAST:-1} $(MAKE) win-$(HOST_ARCH) ;; \
+local:			## Build DEV do host — component OFF por PADRÃO (.app/.exe
+			## autossuficiente e distribuível, igual a release). Opte pelo modo
+			## rápido com FAST=1 make local (component build + sccache: relinks
+			## em segundos), mas o artefato daí NÃO é distribuível — depende das
+			## dylibs soltas em src/out/<alvo>, logo quebra fora dali.
+	@FAST=$${FAST:-0}; case "$(HOST_OS)" in \
+		Darwin) echo "==> local (FAST=$$FAST): mac-$(HOST_ARCH)"; FAST=$$FAST $(MAKE) mac-$(HOST_ARCH) ;; \
+		Linux)  echo "==> local (FAST=$$FAST): linux-$(HOST_ARCH)"; FAST=$$FAST $(MAKE) linux-$(HOST_ARCH) ;; \
+		MINGW*|MSYS*|CYGWIN*|Windows*) echo "==> local (FAST=$$FAST): win-$(HOST_ARCH)"; FAST=$$FAST $(MAKE) win-$(HOST_ARCH) ;; \
 		*) echo "SO não reconhecido: $(HOST_OS) (use um alvo explícito)"; exit 1 ;; \
 	esac
 
