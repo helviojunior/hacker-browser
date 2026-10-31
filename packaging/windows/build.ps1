@@ -327,6 +327,26 @@ function Invoke-Bootstrap {
     Write-Ok "depot_tools: $(Get-DepotToolsDir)"
     $env:DEPOT_TOOLS_WIN_TOOLCHAIN = '0'
 
+    # git config global recomendado pelo depot_tools/Chromium. Sem ~/.gitconfig,
+    # o depot_tools emite warning a cada comando; alem disso o checkout no Windows
+    # exige core.longpaths/autocrlf=false. git.bat vem do depot_tools.
+    $gitExe = (Get-Command 'git' -ErrorAction SilentlyContinue).Source
+    if (-not $gitExe) {
+        $dtDir = Get-DepotToolsDir
+        if ($dtDir -and (Test-Path (Join-Path $dtDir 'git.bat'))) { $gitExe = Join-Path $dtDir 'git.bat' }
+    }
+    if ($gitExe) {
+        & $gitExe config --global core.autocrlf false
+        & $gitExe config --global core.filemode false
+        & $gitExe config --global core.fscache true
+        & $gitExe config --global core.preloadindex true
+        & $gitExe config --global core.longpaths true
+        & $gitExe config --global depot-tools.allowGlobalGitConfig true
+        Write-Ok "git config global aplicado (via $gitExe)"
+    } else {
+        Write-Warn2 "git nao encontrado p/ aplicar o config global recomendado (warning do depot_tools e inofensivo)."
+    }
+
     # 2. gclient uma vez: dispara o bootstrap do Python/CIPD do depot_tools.
     Write-Host "  gclient (bootstrap inicial do depot_tools)"
     & gclient --version
@@ -335,14 +355,24 @@ function Invoke-Bootstrap {
     if ($script:Python) { Write-Ok "python3: $script:Python" }
     else { Write-Warn2 "python3 ainda nao visivel; deve aparecer apos o fetch." }
 
-    # 3. fetch chromium (cria .\src e o .gclient) se o checkout nao existir.
-    if (Test-Path (Join-Path $Src 'BUILD.gn')) {
+    # 3. Garante o codigo em .\src. `fetch` cria .\src e o .gclient; mas se ja
+    #    existe um .gclient (ex.: fetch anterior, src depois removido), o `fetch`
+    #    recusa ("'.gclient' file already exists") — ai populamos via gclient sync.
+    if (Test-Path (Join-Path $Src 'build\vs_toolchain.py')) {
         Write-Ok "checkout ja presente (.\src) — pulando o fetch"
+    } elseif (Test-Path (Join-Path $Root '.gclient')) {
+        Write-Warn2 ".gclient ja existe mas .\src esta ausente/incompleto — usando 'gclient sync'."
+        Push-Location $Root
+        try {
+            & gclient sync -D --nohooks --with_branch_heads --with_tags
+            if ($LASTEXITCODE -ne 0) { throw "gclient sync (popular src) falhou" }
+        } finally { Pop-Location }
     } else {
-        # --with_branch_heads/--with_tags: necessarios p/ dar checkout numa TAG
-        # de release (ex.: 159.0.8132.0) depois.
-        $hist = @('--nohooks', '--with_branch_heads', '--with_tags', 'chromium')
-        if ($NoHistory) { $hist = @('--nohooks', '--no-history', '--with_branch_heads', '--with_tags', 'chromium') }
+        # `fetch` NAO aceita --with_branch_heads/--with_tags (sao do gclient sync):
+        # a tag de release vira acessivel via `git fetch --tags` no pin abaixo e
+        # o sync final usa esses flags.
+        $hist = @('--nohooks', 'chromium')
+        if ($NoHistory) { $hist = @('--nohooks', '--no-history', 'chromium') }
         Push-Location $Root
         try {
             Write-Host "  fetch $($hist -join ' ')"
