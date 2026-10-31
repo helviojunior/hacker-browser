@@ -177,17 +177,20 @@ Windows** para empacotar a toolchain MSVC).
 
 ### Windows (A): máquina Windows nativa
 
-> 🚀 **Atalho:** depois de instalar o VS + SDK (passos 1–2) e o `depot_tools`
-> (passo 3) e de ter o checkout (passo 4), o script
-> [`packaging/windows/build.ps1`](packaging/windows/build.ps1) faz os passos
-> 5–6 (verifica a toolchain e compila):
+> 🚀 **Atalho:** o script [`packaging/windows/build.ps1`](packaging/windows/build.ps1)
+> cobre o fluxo no Windows — inclusive o **bootstrap** (`make bootstrap` é só
+> Unix). Depois de instalar o VS + SDK (passos 1–2):
 >
 > ```powershell
+> .\packaging\windows\build.ps1 -Bootstrap        # clona depot_tools + fetch chromium (horas, ~100 GB)
 > .\packaging\windows\build.ps1 -CheckOnly        # só verifica a toolchain
 > .\packaging\windows\build.ps1 -Cpu x64          # verifica e compila (release)
 > .\packaging\windows\build.ps1 -Cpu arm64 -Fast  # build DEV (component) p/ arm64
 > .\packaging\windows\build.ps1 -Cpu x64 -Package # compila e gera .zip/.exe em dist\
 > ```
+>
+> `-Bootstrap` e o build podem ser encadeados: `... -Bootstrap -Cpu x64` faz
+> tudo de ponta a ponta. Aceita `-NoHistory` para um checkout raso.
 
 Passo a passo completo, do zero, num Windows 10/11 x64 (ou arm64).
 
@@ -247,12 +250,19 @@ Ajustes recomendados:
   das ferramentas.
 
 **4. Buscar o fonte** (o Hacker Browser versiona só o ferramental; o fonte do
-Chromium é baixado):
+Chromium é baixado). No Windows, use o `-Bootstrap` do script (o `make
+bootstrap` é só Unix) — ele clona o `depot_tools` (se faltar), roda o `gclient`
+e faz o `fetch` dentro de `.\src`:
+
+```powershell
+.\packaging\windows\build.ps1 -Bootstrap          :: use -NoHistory p/ um checkout raso (mais rápido)
+```
+
+Ou manualmente, se preferir controlar os passos:
 
 ```bat
-mkdir chromium && cd chromium
-fetch chromium            :: ~1h+ numa conexão rápida; use --no-history p/ ser mais rápido
-cd src
+fetch --nohooks chromium  :: cria .\src e o .gclient; ~1h+ numa conexão rápida
+gclient runhooks
 :: se um sub-repo falhar:  gclient sync
 ```
 

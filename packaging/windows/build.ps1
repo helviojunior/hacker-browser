@@ -37,6 +37,8 @@
 param(
     [ValidateSet('x64', 'arm64')]
     [string]$Cpu = 'x64',
+    [switch]$Bootstrap,
+    [switch]$NoHistory,
     [switch]$CheckOnly,
     [switch]$Fast,
     [switch]$Package
@@ -65,6 +67,40 @@ function Write-Fail($msg) { Write-Host "  [FAIL] $msg" -ForegroundColor Red }
 $script:Problems = @()
 function Add-Problem($msg) { $script:Problems += $msg; Write-Fail $msg }
 
+# Diretorio do depot_tools em uso: o que esta no PATH (via gn.bat) ou o .\.depot_tools local.
+function Get-DepotToolsDir {
+    $gn = Get-Command 'gn' -ErrorAction SilentlyContinue
+    if ($gn) { return (Split-Path $gn.Source -Parent) }
+    if (Test-Path $DepotTools) { return $DepotTools }
+    return $null
+}
+
+# Python3 utilizavel: PATH, depois os locais do proprio depot_tools (so existem
+# APOS o bootstrap). Guarda o resultado em $script:Python e, se achar no
+# python-bin do depot_tools, poe esse diretorio no PATH da sessao.
+function Resolve-Python {
+    foreach ($c in 'python3', 'python') {
+        $cmd = Get-Command $c -ErrorAction SilentlyContinue
+        if ($cmd -and $cmd.Source -notmatch 'WindowsApps') { return $cmd.Source }  # ignora o alias da Store
+    }
+    $dt = Get-DepotToolsDir
+    if ($dt) {
+        $pyBin = Join-Path $dt 'python-bin'
+        foreach ($rel in 'python-bin\python3.bat', 'python-bin\python3.exe', 'python3.bat', 'vpython3.bat') {
+            $p = Join-Path $dt $rel
+            if (Test-Path $p) {
+                if ((Test-Path $pyBin) -and ($env:PATH -notlike "*$pyBin*")) { $env:PATH = "$pyBin;$env:PATH" }
+                return $p
+            }
+        }
+        $bundled = Get-ChildItem $dt -Recurse -Filter 'python3.exe' -ErrorAction SilentlyContinue -Depth 4 |
+                   Select-Object -First 1
+        if ($bundled) { return $bundled.FullName }
+    }
+    return $null
+}
+$script:Python = $null
+
 # =============================================================================
 # PASSO 1 — Verificacao da toolchain
 # =============================================================================
@@ -77,15 +113,13 @@ function Test-Toolchain {
         if ($cmd) { Write-Ok "$tool encontrado ($($cmd.Source))" }
         else { Add-Problem "$tool nao esta no PATH. Clone o depot_tools e coloque-o no inicio do PATH (BUILD.md, Windows (A) passo 3)." }
     }
-    $py = Get-Command 'python3' -ErrorAction SilentlyContinue
-    if (-not $py) { $py = Get-Command 'python' -ErrorAction SilentlyContinue }
-    if ($py) {
-        $pyver = & $py.Source --version 2>&1
-        Write-Ok "Python: $pyver ($($py.Source))"
-        if ($py.Source -notmatch [regex]::Escape($DepotTools)) {
-            Write-Warn2 "o python3 em uso nao e o do depot_tools; confira os App Execution Aliases (BUILD.md)."
-        }
-    } else { Add-Problem "python/python3 nao encontrado no PATH." }
+    $script:Python = Resolve-Python
+    if ($script:Python) {
+        $pyver = & $script:Python --version 2>&1
+        Write-Ok "Python: $pyver ($script:Python)"
+    } else {
+        Add-Problem "python3 nao encontrado. O do depot_tools so aparece APOS o bootstrap; rode '.\packaging\windows\build.ps1 -Bootstrap' (BUILD.md, Windows (A) passo 4)."
+    }
 
     # 2. Visual Studio com a toolchain C++ (via vswhere).
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -134,18 +168,24 @@ function Test-Toolchain {
         $env:DEPOT_TOOLS_WIN_TOOLCHAIN = '0'
         Write-Warn2 "DEPOT_TOOLS_WIN_TOOLCHAIN nao era 0; definido para 0 nesta sessao. Torne-o permanente (setx) p/ builds futuros."
     }
-    if ($env:vs2022_install -and (Test-Path $env:vs2022_install)) {
-        Write-Ok "vs2022_install=$($env:vs2022_install)"
-    } elseif ($vsInstall) {
-        $env:vs2022_install = $vsInstall
-        Write-Warn2 "vs2022_install nao estava setado; usando $vsInstall nesta sessao (torne permanente com setx)."
+    # O Chromium le a variavel vs<ANO>_install conforme o milestone do fonte
+    # (159 = VS 2022; main recente = VS 2026). Setamos as duas para o mesmo
+    # caminho, cobrindo qualquer um — util quando a VS instalada (ex.: 2026)
+    # difere do ano que o milestone espera.
+    if ($vsInstall) {
+        if (-not ($env:vs2022_install -and (Test-Path $env:vs2022_install))) { $env:vs2022_install = $vsInstall }
+        if (-not ($env:vs2026_install -and (Test-Path $env:vs2026_install))) { $env:vs2026_install = $vsInstall }
+        Write-Ok "vs2022_install / vs2026_install = $vsInstall"
+        if ($vsVer -and ($vsVer -split '\.')[0] -eq '18') {
+            Write-Warn2 "VS 2026 (18.x) detectada; o Chromium 159 foi pinado em VS 2022. Se o 'gn gen' reclamar da versao, veja a nota de versao do BUILD.md."
+        }
     }
 
     # 5. Checkout do Chromium.
     if (Test-Path (Join-Path $Src 'BUILD.gn')) {
         Write-Ok "checkout do Chromium presente (.\src)"
     } else {
-        Add-Problem ".\src vazio. Rode 'make bootstrap' (ou 'fetch chromium') antes — BUILD.md, Windows (A) passo 4."
+        Add-Problem ".\src vazio. Rode '.\packaging\windows\build.ps1 -Bootstrap' antes (no Windows; 'make bootstrap' e so Unix) — BUILD.md, Windows (A) passo 4."
     }
 
     if ($script:Problems.Count) {
@@ -167,7 +207,9 @@ function Invoke-Build {
         Write-Warn2 "SKIP_CUSTOMIZE setado: pulando packaging\customize.py"
     } else {
         Write-Host "  aplicando packaging\customize.py"
-        & python3 (Join-Path $Root 'packaging\customize.py')
+        if (-not $script:Python) { $script:Python = Resolve-Python }
+        if (-not $script:Python) { throw "python3 nao encontrado para rodar customize.py (rode -Bootstrap)" }
+        & $script:Python (Join-Path $Root 'packaging\customize.py')
         if ($LASTEXITCODE -ne 0) { throw "customize.py falhou (exit $LASTEXITCODE)" }
     }
 
@@ -233,10 +275,60 @@ function Invoke-Build {
 }
 
 # =============================================================================
+# BOOTSTRAP — depot_tools + fetch chromium (equivalente ao `make bootstrap`,
+# que e so Unix). Demora HORAS e ocupa ~100 GB.
+# =============================================================================
+function Invoke-Bootstrap {
+    Write-Step "Bootstrap: depot_tools + fetch chromium (demora horas, ~100 GB)"
+
+    # 1. depot_tools: usa o do PATH; senao clona em .\.depot_tools.
+    if (-not (Get-Command 'gn' -ErrorAction SilentlyContinue)) {
+        if (-not (Test-Path (Join-Path $DepotTools '.git'))) {
+            Write-Host "  clonando depot_tools em $DepotTools"
+            & git clone --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git $DepotTools
+            if ($LASTEXITCODE -ne 0) { throw "git clone do depot_tools falhou" }
+        }
+        $env:PATH = "$DepotTools;$env:PATH"
+    }
+    Write-Ok "depot_tools: $(Get-DepotToolsDir)"
+    $env:DEPOT_TOOLS_WIN_TOOLCHAIN = '0'
+
+    # 2. gclient uma vez: dispara o bootstrap do Python/CIPD do depot_tools.
+    Write-Host "  gclient (bootstrap inicial do depot_tools)"
+    & gclient --version
+    if ($LASTEXITCODE -ne 0) { throw "gclient falhou no bootstrap" }
+    $script:Python = Resolve-Python
+    if ($script:Python) { Write-Ok "python3: $script:Python" }
+    else { Write-Warn2 "python3 ainda nao visivel; deve aparecer apos o fetch." }
+
+    # 3. fetch chromium (cria .\src e o .gclient) se o checkout nao existir.
+    if (Test-Path (Join-Path $Src 'BUILD.gn')) {
+        Write-Ok "checkout ja presente (.\src) — pulando o fetch"
+    } else {
+        $hist = @('--nohooks', 'chromium')
+        if ($NoHistory) { $hist = @('--nohooks', '--no-history', 'chromium') }
+        Push-Location $Root
+        try {
+            Write-Host "  fetch $($hist -join ' ')"
+            & fetch @hist
+            if ($LASTEXITCODE -ne 0) { throw "fetch chromium falhou" }
+        } finally { Pop-Location }
+        Push-Location $Src
+        try {
+            Write-Host "  gclient runhooks"
+            & gclient runhooks
+            if ($LASTEXITCODE -ne 0) { throw "gclient runhooks falhou" }
+        } finally { Pop-Location }
+    }
+    Write-Host "`n==> Bootstrap concluido." -ForegroundColor Green
+}
+
+# =============================================================================
 # Main
 # =============================================================================
 Write-Host "Hacker Browser - build Windows ($Cpu)  root=$Root" -ForegroundColor Magenta
 
+if ($Bootstrap) { Invoke-Bootstrap }
 if (-not (Test-Toolchain)) { exit 1 }
 if ($CheckOnly) { Write-Host "`n(-CheckOnly: nada a compilar)"; exit 0 }
 Invoke-Build
