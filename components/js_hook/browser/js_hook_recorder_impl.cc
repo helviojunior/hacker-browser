@@ -13,7 +13,10 @@
 namespace hacker_js_hook {
 
 namespace {
-constexpr char kDbFileName[] = "hacker-js-hook.sqlite";
+// base::FilePath::CharType é wchar_t no Windows e char no POSIX; o literal
+// precisa casar com ele (FILE_PATH_LITERAL), senão não há conversão no Win.
+constexpr base::FilePath::CharType kDbFileName[] =
+    FILE_PATH_LITERAL("hacker-js-hook.sqlite");
 }  // namespace
 
 // static
