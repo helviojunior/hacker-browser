@@ -46,6 +46,10 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+# PS 7.3+: nao deixe um exit code != 0 de programa nativo virar excecao sozinho;
+# tratamos cada um via $LASTEXITCODE (e ha comandos cujo !=0 e esperado, p.ex.
+# `git describe` fora de uma tag). Inofensivo no Windows PowerShell 5.1.
+$PSNativeCommandUseErrorActionPreference = $false
 
 # --- Caminhos do repo (o script vive em packaging\windows\) ------------------
 $Root       = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -157,6 +161,24 @@ function Test-Toolchain {
         } else {
             Add-Problem "Debugging Tools for Windows AUSENTES. Painel de Controle -> a SDK -> Alterar -> marque 'Debugging Tools for Windows' (BUILD.md, Windows (A) passo 2)."
         }
+
+        # VERSAO EXATA que ESTE checkout exige (lida do proprio vs_toolchain.py);
+        # e o que causou o erro 'include\10.0.28000.0\um does not exist'. O VS
+        # 2026 traz a SDK 26100 por padrao, mas o 159.0.8132.0 pede a 28000.
+        $vsToolchain = Join-Path $Src 'build\vs_toolchain.py'
+        if (Test-Path $vsToolchain) {
+            $m = Select-String -Path $vsToolchain -Pattern "^\s*SDK_VERSION\s*=\s*'([^']+)'" -ErrorAction SilentlyContinue |
+                 Select-Object -First 1
+            if ($m) {
+                $reqSdk = $m.Matches[0].Groups[1].Value
+                $inc = Join-Path $sdkRoot "include\$reqSdk\um"
+                if (Test-Path $inc) {
+                    Write-Ok "SDK exigida pelo checkout ($reqSdk) instalada"
+                } else {
+                    Add-Problem "SDK $reqSdk exigida por ESTE checkout, mas falta '$inc'. Instale a Windows 11 SDK $reqSdk completa (nao so as Debugging Tools) — BUILD.md, Windows (A) passo 2."
+                }
+            }
+        }
     } else {
         Add-Problem "Windows 11 SDK nao encontrada no registro (BUILD.md, Windows (A) passo 2)."
     }
@@ -168,16 +190,18 @@ function Test-Toolchain {
         $env:DEPOT_TOOLS_WIN_TOOLCHAIN = '0'
         Write-Warn2 "DEPOT_TOOLS_WIN_TOOLCHAIN nao era 0; definido para 0 nesta sessao. Torne-o permanente (setx) p/ builds futuros."
     }
-    # O Chromium le a variavel vs<ANO>_install conforme o milestone do fonte
-    # (159 = VS 2022; main recente = VS 2026). Setamos as duas para o mesmo
-    # caminho, cobrindo qualquer um — util quando a VS instalada (ex.: 2026)
-    # difere do ano que o milestone espera.
+    # O Chromium le a variavel vs<ANO>_install conforme o milestone do fonte.
+    # A base 159.0.8132.0 ja usa VS 2026 (ver build/vs_toolchain.py). Setamos
+    # vs2022_install E vs2026_install para o mesmo caminho por robustez.
     if ($vsInstall) {
         if (-not ($env:vs2022_install -and (Test-Path $env:vs2022_install))) { $env:vs2022_install = $vsInstall }
         if (-not ($env:vs2026_install -and (Test-Path $env:vs2026_install))) { $env:vs2026_install = $vsInstall }
         Write-Ok "vs2022_install / vs2026_install = $vsInstall"
-        if ($vsVer -and ($vsVer -split '\.')[0] -eq '18') {
-            Write-Warn2 "VS 2026 (18.x) detectada; o Chromium 159 foi pinado em VS 2022. Se o 'gn gen' reclamar da versao, veja a nota de versao do BUILD.md."
+        if ($vsVer) {
+            $vsMajor = 0; [void][int]::TryParse(($vsVer -split '\.')[0], [ref]$vsMajor)
+            if ($vsMajor -lt 18) {
+                Write-Warn2 "VS $vsVer detectada; o Chromium 159.0.8132.0 espera VS 2026 (18.x). Pode falhar no 'gn gen'."
+            }
         }
     }
 
@@ -305,21 +329,44 @@ function Invoke-Bootstrap {
     if (Test-Path (Join-Path $Src 'BUILD.gn')) {
         Write-Ok "checkout ja presente (.\src) — pulando o fetch"
     } else {
-        $hist = @('--nohooks', 'chromium')
-        if ($NoHistory) { $hist = @('--nohooks', '--no-history', 'chromium') }
+        # --with_branch_heads/--with_tags: necessarios p/ dar checkout numa TAG
+        # de release (ex.: 159.0.8132.0) depois.
+        $hist = @('--nohooks', '--with_branch_heads', '--with_tags', 'chromium')
+        if ($NoHistory) { $hist = @('--nohooks', '--no-history', '--with_branch_heads', '--with_tags', 'chromium') }
         Push-Location $Root
         try {
             Write-Host "  fetch $($hist -join ' ')"
             & fetch @hist
             if ($LASTEXITCODE -ne 0) { throw "fetch chromium falhou" }
         } finally { Pop-Location }
+    }
+
+    # Fixa o checkout na versao exata do CHROMIUM_VERSION (paridade com o Mac).
+    $chromiumVer = (Get-Content (Join-Path $Root 'CHROMIUM_VERSION') -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($chromiumVer) { $chromiumVer = $chromiumVer.Trim() }
+    if ($chromiumVer) {
         Push-Location $Src
         try {
-            Write-Host "  gclient runhooks"
-            & gclient runhooks
-            if ($LASTEXITCODE -ne 0) { throw "gclient runhooks falhou" }
+            $cur = (& git describe --tags --exact-match 2>$null)
+            if ($cur -ne $chromiumVer) {
+                Write-Host "  fixando o checkout na tag $chromiumVer"
+                & git fetch --tags origin
+                & git checkout -f "tags/$chromiumVer"
+                if ($LASTEXITCODE -ne 0) { throw "git checkout da tag $chromiumVer falhou (tag existe no remoto?)" }
+            } else { Write-Ok "checkout ja na tag $chromiumVer" }
         } finally { Pop-Location }
+    } else {
+        Write-Warn2 "CHROMIUM_VERSION ausente; o checkout fica no main (sem pin de versao)."
     }
+
+    # Sincroniza as dependencias (DEPS) na versao fixada e roda os hooks.
+    Push-Location $Root
+    try {
+        Write-Host "  gclient sync -D --with_branch_heads --with_tags"
+        & gclient sync -D --with_branch_heads --with_tags
+        if ($LASTEXITCODE -ne 0) { throw "gclient sync falhou" }
+    } finally { Pop-Location }
+
     Write-Host "`n==> Bootstrap concluido." -ForegroundColor Green
 }
 

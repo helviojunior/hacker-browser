@@ -167,13 +167,16 @@ simples e produz `chrome.exe` + `mini_installer.exe` completos) e **(B)
 cross-compile a partir do Linux/Docker** (exige um passo one-time **numa máquina
 Windows** para empacotar a toolchain MSVC).
 
-> **Nota de versão:** para a base **Chromium 159**, a documentação pinava
-> **Visual Studio 2022 (≥17.0.0)**. O `main` atual do Chromium já exige **VS
-> 2026 (≥18.0.0)** e uma SDK mais nova. Se você sincronizar para outra versão,
-> confirme os números exatos no doc **daquele milestone**:
-> `https://chromium.googlesource.com/chromium/src/+/refs/branch-heads/<branch>/docs/windows_build_instructions.md`.
-> O **restante do procedimento é idêntico** entre VS 2022 e VS 2026 (só muda o
-> sufixo do ano na variável `vs20XX_install`).
+> **Nota de versão (importante):** a base deste projeto —
+> **Chromium 159.0.8132.0** (ver [`CHROMIUM_VERSION`](CHROMIUM_VERSION)) — já
+> exige **Visual Studio 2026 (≥18.0.0)** e a **Windows 11 SDK 10.0.28000.2270**.
+> Isso é afirmado pelo próprio fonte em `src/build/vs_toolchain.py`
+> (`SDK_VERSION = '10.0.28000.0'`, comentário "VS 2026 18 with 10.0.28000.2270
+> SDK"). ⚠️ O VS 2026 instala por padrão a SDK **10.0.26100** — você precisa
+> adicionar a **10.0.28000** explicitamente, senão o `gn gen` falha com
+> `include\10.0.28000.0\um does not exist`. Para outra versão de Chromium,
+> confira o `SDK_VERSION` do checkout (o `build.ps1 -CheckOnly` faz essa
+> verificação automaticamente).
 
 ### Windows (A): máquina Windows nativa
 
@@ -209,9 +212,11 @@ Para **Windows on ARM64**, adicione também:
 `Microsoft.VisualStudio.Component.VC.Tools.ARM64` e
 `Microsoft.VisualStudio.Component.VC.MFC.ARM64`.
 
-**2. Windows 11 SDK + Debugging Tools** — instale a **Windows 11 SDK**
-(standalone ou pela VS Installer). Para a base 159, uma SDK da faixa
-`10.0.22621 / 10.0.26100` serve; o `main` atual pede `10.0.28000.2270`.
+**2. Windows 11 SDK + Debugging Tools** — a base 159.0.8132.0 exige a **Windows
+11 SDK `10.0.28000.2270`** (ver a nota de versão acima). Instale essa versão
+**completa** (não só as Debugging Tools) — standalone pela Microsoft ou pela VS
+Installer (componente individual `Microsoft.VisualStudio.Component.Windows11SDK.28000`).
+O VS 2026 traz a `10.0.26100` por padrão, que **não** basta.
 
 As **"Debugging Tools for Windows" são OBRIGATÓRIAS** (o Chrome usa PDBs com
 *large pages*). Se a SDK já estiver instalada sem elas:
@@ -266,8 +271,10 @@ gclient runhooks
 :: se um sub-repo falhar:  gclient sync
 ```
 
-> Para reproduzir exatamente a base do Hacker Browser, faça o checkout da tag
-> `159.0.8132.0` e sincronize: `git checkout 159.0.8132.0 && gclient sync -D`.
+> O `-Bootstrap` já **fixa o checkout na tag** de [`CHROMIUM_VERSION`](CHROMIUM_VERSION)
+> (159.0.8132.0), igual ao Mac. Para fazer à mão:
+> `git fetch --tags && git checkout -f tags/159.0.8132.0` e, da raiz,
+> `gclient sync -D --with_branch_heads --with_tags`.
 
 **5. Aplicar as customizações do Hacker Browser.** Copie este repositório para
 dentro/ao lado do checkout e rode o patcher sobre o `src` (ele é idempotente):
