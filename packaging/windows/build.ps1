@@ -235,8 +235,16 @@ function Invoke-Build {
 
         # Dependencias Python do host (Pillow p/ icones/NTP). So instala se
         # faltar, no mesmo python3 que roda o customize.py.
-        & $script:Python -c "import PIL" 2>$null
-        if ($LASTEXITCODE -ne 0) {
+        # No Windows PowerShell 5.1, um comando nativo com stderr redirecionado
+        # (2>$null) que sai !=0 vira erro TERMINANTE sob ErrorActionPreference=Stop
+        # (o $PSNativeCommandUseErrorActionPreference so existe no 7.3+). Como o
+        # 'import PIL' sai !=0 quando falta o Pillow, isolamos em try/catch.
+        $havePil = $false
+        try {
+            & $script:Python -c "import PIL" 2>$null
+            if ($LASTEXITCODE -eq 0) { $havePil = $true }
+        } catch { $havePil = $false }
+        if (-not $havePil) {
             Write-Host "  instalando dependencias Python (packaging\requirements.txt)"
             & $script:Python -m pip install -r (Join-Path $Root 'packaging\requirements.txt')
             if ($LASTEXITCODE -ne 0) { Write-Warn2 "falha ao instalar deps Python; icones/NTP podem ser pulados" }
@@ -387,7 +395,12 @@ function Invoke-Bootstrap {
     if ($chromiumVer) {
         Push-Location $Src
         try {
-            $cur = (& git describe --tags --exact-match 2>$null)
+            # git describe sai !=0 e escreve em stderr quando NAO estamos numa
+            # tag exata (o caso normal aqui). Com stderr redirecionado (2>$null)
+            # isso vira erro terminante no Windows PowerShell 5.1 sob EAP=Stop;
+            # o try/catch interno impede o aborto e trata como "sem tag".
+            $cur = $null
+            try { $cur = (& git describe --tags --exact-match 2>$null) } catch { $cur = $null }
             if ($cur -ne $chromiumVer) {
                 Write-Host "  fixando o checkout na tag $chromiumVer"
                 & git fetch --tags origin
