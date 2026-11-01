@@ -1199,14 +1199,29 @@ def _js_hook_settings() -> int:
         SETTINGS_BUILD, '    "downloads_page/downloads_page.css",\n',
         '    "hook_page/hook_page.css",\n', 'hook_page/hook_page.css"')
     # (g) strings (C++): define AddHookStrings e chama no agregador.
+    # Idempotente E ATUALIZÁVEL: se AddHookStrings já existe (build anterior),
+    # SUBSTITUI a definição pela atual. Senão, uma string nova não entra e um
+    # $i18n{...} sem string registrada quebra ReplaceTemplateExpressionsInJS
+    # (NOTREACHED -> STATUS_BREAKPOINT no renderer de chrome://settings).
+    # (O corpo da função só tem AddString("...", u"..."); sem chaves aninhadas,
+    #  então o regex casa até o primeiro "}\n\n".)
     sp = SETTINGS_STRINGS_PROVIDER.read_text(encoding='utf-8')
-    if 'AddHookStrings' not in sp:
-        def_anchor = 'void AddDownloadsStrings(content::WebUIDataSource* html_source) {'
+    orig_sp = sp
+    if 'void AddHookStrings(' in sp:
+        sp = re.sub(
+            r'void AddHookStrings\(content::WebUIDataSource\* html_source\) '
+            r'\{.*?\n\}\n\n',
+            lambda _m: _HOOK_STRINGS_DEF, sp, count=1, flags=re.DOTALL)
+    else:
+        def_anchor = ('void AddDownloadsStrings(content::WebUIDataSource* '
+                      'html_source) {')
         if def_anchor not in sp:
             raise CustomizeError(f'{SETTINGS_STRINGS_PROVIDER}: âncora AddDownloadsStrings não encontrada')
         sp = sp.replace(def_anchor, _HOOK_STRINGS_DEF + def_anchor, 1)
         call_anchor = '  AddDownloadsStrings(html_source);\n'
-        sp = sp.replace(call_anchor, call_anchor + '  AddHookStrings(html_source);\n', 1)
+        sp = sp.replace(call_anchor,
+                        call_anchor + '  AddHookStrings(html_source);\n', 1)
+    if sp != orig_sp:
         SETTINGS_STRINGS_PROVIDER.write_text(sp, encoding='utf-8')
         changes += 1
 
@@ -1217,24 +1232,28 @@ def _js_hook_settings() -> int:
     orig_pu = pu
     pu = _ensure_include(
         pu, '#include "components/hacker_js_hook/common/js_hook_prefs.h"', PREFS_UTIL)
-    if 'HACKER_BROWSER_JS_HOOK_PREFS' not in pu:
-        anchor = '  s_allowlist = new PrefsUtil::TypedPrefMap();\n'
-        if anchor not in pu:
-            raise CustomizeError(f'{PREFS_UTIL}: âncora do allowlist não encontrada')
-        block = (
-            f'  {JS_HOOK_PREFS_MB}\n'
-            '  (*s_allowlist)[hacker_js_hook::prefs::kEnabled] =\n'
-            '      settings_api::PrefType::kBoolean;\n'
-            '  (*s_allowlist)[hacker_js_hook::prefs::kMonitoredUrls] =\n'
-            '      settings_api::PrefType::kList;\n'
-            '  (*s_allowlist)[hacker_js_hook::prefs::kExcludedClasses] =\n'
-            '      settings_api::PrefType::kList;\n'
-            '  (*s_allowlist)[hacker_js_hook::prefs::kExcludedScripts] =\n'
-            '      settings_api::PrefType::kList;\n'
-            '  (*s_allowlist)[hacker_js_hook::prefs::kExportKeys] =\n'
-            '      settings_api::PrefType::kBoolean;\n'
-            f'  {JS_HOOK_PREFS_ME}\n')
-        pu = pu.replace(anchor, anchor + block, 1)
+    # Idempotente E ATUALIZÁVEL: remove um bloco nosso anterior (incl. indent) e
+    # re-injeta o atual, senão prefs novas (p.ex. kExcludedScripts) não entram
+    # na allowlist do settingsPrivate e a UI não lê/escreve elas.
+    pu = re.sub(r'[ \t]*' + re.escape(JS_HOOK_PREFS_MB) + r'.*?' +
+                re.escape(JS_HOOK_PREFS_ME) + r'\n', '', pu, flags=re.DOTALL)
+    anchor = '  s_allowlist = new PrefsUtil::TypedPrefMap();\n'
+    if anchor not in pu:
+        raise CustomizeError(f'{PREFS_UTIL}: âncora do allowlist não encontrada')
+    block = (
+        f'  {JS_HOOK_PREFS_MB}\n'
+        '  (*s_allowlist)[hacker_js_hook::prefs::kEnabled] =\n'
+        '      settings_api::PrefType::kBoolean;\n'
+        '  (*s_allowlist)[hacker_js_hook::prefs::kMonitoredUrls] =\n'
+        '      settings_api::PrefType::kList;\n'
+        '  (*s_allowlist)[hacker_js_hook::prefs::kExcludedClasses] =\n'
+        '      settings_api::PrefType::kList;\n'
+        '  (*s_allowlist)[hacker_js_hook::prefs::kExcludedScripts] =\n'
+        '      settings_api::PrefType::kList;\n'
+        '  (*s_allowlist)[hacker_js_hook::prefs::kExportKeys] =\n'
+        '      settings_api::PrefType::kBoolean;\n'
+        f'  {JS_HOOK_PREFS_ME}\n')
+    pu = pu.replace(anchor, anchor + block, 1)
     if pu != orig_pu:
         PREFS_UTIL.write_text(pu, encoding='utf-8')
         changes += 1
