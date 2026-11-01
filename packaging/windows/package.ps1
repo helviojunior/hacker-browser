@@ -1,0 +1,122 @@
+<#
+.SYNOPSIS
+  Empacota a build Windows num .zip portatil (+ copia o mini_installer como
+  setup.exe). Packer NATIVO do Windows: nao depende de sh/zip (ao contrario
+  do packaging/windows/package.sh, usado no cross a partir do Linux).
+
+.DESCRIPTION
+  Gera em $DIST:
+    <pkg>-<versao>-windows-<cpu>.zip        runtime "portatil" (pasta-raiz <pkg>)
+    <pkg>-<versao>-windows-<cpu>-setup.exe   mini_installer (se existir)
+
+  Le o mesmo contrato de ambiente do package.sh (SRC, DIST, PKG_NAME, VERSION),
+  com fallbacks. A lista de runtime abaixo e o conjunto minimo que roda um
+  Chromium release portatil (inclui chrome.dll e o runtime VC++); ajuste
+  conforme as flags GN.
+
+.PARAMETER Cpu
+  x64 | arm64
+#>
+[CmdletBinding()]
+param([Parameter(Mandatory = $true)][ValidateSet('x64', 'arm64')][string]$Cpu)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+# Contrato de ambiente (igual ao package.sh); fallbacks p/ uso avulso.
+$root    = if ($env:ROOT) { $env:ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path }
+$src     = if ($env:SRC)  { $env:SRC }  else { Join-Path $root 'src' }
+$dist    = if ($env:DIST) { $env:DIST } else { Join-Path $root 'dist' }
+$pkg     = if ($env:PKG_NAME) { $env:PKG_NAME } else { 'hacker-browser' }
+$version = if ($env:VERSION)  { $env:VERSION }  else {
+    $v = Get-Content (Join-Path $root 'VERSION') -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($v) { $v.Trim() } else { '0.0.0-dev' }
+}
+
+$out = Join-Path $src "out\win-$Cpu"
+if (-not (Test-Path (Join-Path $out 'chrome.exe'))) {
+    throw "sem $out\chrome.exe - rode o build antes"
+}
+
+# --- Conjunto de runtime do portatil -------------------------------------
+# Criticos: ausencia aborta (o zip nao rodaria sem eles).
+$critical = @(
+    'chrome.exe', 'chrome.dll', 'chrome_elf.dll',
+    'resources.pak', 'icudtl.dat', 'v8_context_snapshot.bin'
+)
+# Arquivos soltos (copiados se existirem; criticos marcados acima).
+$files = @(
+    # executaveis
+    'chrome.exe', 'chrome_proxy.exe', 'chrome_pwa_launcher.exe', 'notification_helper.exe',
+    # binario principal + loader + relator de erros
+    'chrome.dll', 'chrome_elf.dll', 'chrome_wer.dll',
+    # runtime VC++ (portatil nao pode depender do redistribuivel instalado)
+    'msvcp140.dll', 'msvcp140_atomic_wait.dll', 'vccorlib140.dll',
+    'vcruntime140.dll', 'vcruntime140_1.dll',
+    # graficos / GPU (ANGLE, SwiftShader, D3D, Vulkan, DXC)
+    'libEGL.dll', 'libGLESv2.dll', 'd3dcompiler_47.dll',
+    'vk_swiftshader.dll', 'vulkan-1.dll', 'vk_swiftshader_icd.json', 'dxcompiler.dll',
+    # dados / recursos
+    'chrome_100_percent.pak', 'chrome_200_percent.pak', 'resources.pak',
+    'icudtl.dat', 'snapshot_blob.bin', 'v8_context_snapshot.bin'
+)
+# Pastas de runtime.
+$dirs = @('locales', 'resources', 'MEIPreload')
+
+# Falta algum critico?
+$missing = $critical | Where-Object { -not (Test-Path (Join-Path $out $_)) }
+if ($missing) { throw "faltam arquivos criticos em ${out}: $($missing -join ', ')" }
+
+# --- Staging -> pasta-raiz <pkg> (nome limpo dentro do zip) ---------------
+$stageRoot = Join-Path $out 'stage'
+$stageTop  = Join-Path $stageRoot $pkg
+if (Test-Path $stageRoot) { Remove-Item $stageRoot -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $stageTop | Out-Null
+
+foreach ($f in ($files | Select-Object -Unique)) {
+    $p = Join-Path $out $f
+    if (Test-Path $p) { Copy-Item $p -Destination $stageTop -Force }
+}
+foreach ($d in $dirs) {
+    $p = Join-Path $out $d
+    if (Test-Path $p) { Copy-Item $p -Destination $stageTop -Recurse -Force }
+}
+
+# --- Zip (nativo, sem dependencias) ---------------------------------------
+New-Item -ItemType Directory -Force -Path $dist | Out-Null
+$zip = Join-Path $dist "$pkg-$version-windows-$Cpu.zip"
+if (Test-Path $zip) { Remove-Item $zip -Force }
+
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+# NAO usar CreateFromDirectory: no .NET Framework (PowerShell 5.1) ele grava os
+# separadores das entradas com '\', violando o APPNOTE do ZIP (4.4.17 exige '/')
+# e quebrando a extracao no unzip/Info-ZIP, no Python e no macOS. Montamos as
+# entradas a mao com nomes em '/' (relativos a pasta-raiz <pkg>).
+$opt  = [System.IO.Compression.CompressionLevel]::Optimal
+$base = (Resolve-Path $stageRoot).Path.TrimEnd('\')   # pai de <pkg>
+$za = [System.IO.Compression.ZipFile]::Open($zip, [System.IO.Compression.ZipArchiveMode]::Create)
+try {
+    Get-ChildItem -LiteralPath $stageTop -Recurse -File | ForEach-Object {
+        $rel = $_.FullName.Substring($base.Length + 1).Replace('\', '/')
+        [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+            $za, $_.FullName, $rel, $opt) | Out-Null
+    }
+} finally {
+    $za.Dispose()
+}
+
+Remove-Item $stageRoot -Recurse -Force
+$zipMB = [math]::Round((Get-Item $zip).Length / 1MB, 1)
+Write-Host "==> $zip  ($zipMB MB)"
+
+# --- mini_installer -> setup.exe ------------------------------------------
+$mi = Join-Path $out 'mini_installer.exe'
+if (Test-Path $mi) {
+    $setup = Join-Path $dist "$pkg-$version-windows-$Cpu-setup.exe"
+    Copy-Item $mi -Destination $setup -Force
+    $setupMB = [math]::Round((Get-Item $setup).Length / 1MB, 1)
+    Write-Host "==> $setup  ($setupMB MB)"
+}
+
+Get-ChildItem $dist -Filter "*windows-$Cpu*" | Format-Table Name, @{N='MB'; E={[math]::Round($_.Length/1MB,1)}} -AutoSize

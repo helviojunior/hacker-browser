@@ -17,14 +17,22 @@ CPU=${1:?uso: package.sh <cpu>}
 OUT="$SRC/out/win-$CPU"
 [ -e "$OUT/chrome.exe" ] || { echo "sem $OUT/chrome.exe — rode o build antes" >&2; exit 1; }
 
-STAGE="$OUT/stage"
-rm -rf "$STAGE"; mkdir -p "$STAGE"
+# Staging numa pasta-raiz com nome limpo (o .zip extrai em <pkg>/..., não em
+# "stage/...").
+STAGE="$OUT/stage/$PKG_NAME"
+rm -rf "$OUT/stage"; mkdir -p "$STAGE"
 
-FILES="chrome.exe chrome_proxy.exe chrome_pwa_launcher.exe elevation_service.exe
+# Conjunto mínimo que roda um Chromium release portátil. Inclui chrome.dll (o
+# binário principal — NÃO casa com o glob chrome_*.dll) e o runtime VC++, sem o
+# qual o portátil quebra em máquinas sem o redistribuível instalado.
+FILES="chrome.exe chrome_proxy.exe chrome_pwa_launcher.exe notification_helper.exe
+       chrome.dll chrome_elf.dll chrome_wer.dll
+       msvcp140.dll msvcp140_atomic_wait.dll vccorlib140.dll
+       vcruntime140.dll vcruntime140_1.dll
+       libEGL.dll libGLESv2.dll d3dcompiler_47.dll
+       vk_swiftshader.dll vulkan-1.dll vk_swiftshader_icd.json dxcompiler.dll
        chrome_100_percent.pak chrome_200_percent.pak resources.pak icudtl.dat
-       snapshot_blob.bin v8_context_snapshot.bin
-       libEGL.dll libGLESv2.dll vk_swiftshader.dll vulkan-1.dll
-       vk_swiftshader_icd.json d3dcompiler_47.dll"
+       snapshot_blob.bin v8_context_snapshot.bin"
 for f in $FILES; do
     [ -e "$OUT/$f" ] && cp -a "$OUT/$f" "$STAGE/" || true
 done
@@ -37,8 +45,8 @@ done
 mkdir -p "$DIST"
 ZIP="$DIST/$PKG_NAME-$VERSION-windows-$CPU.zip"
 rm -f "$ZIP"
-( cd "$OUT" && zip -qr "$ZIP" stage )
-rm -rf "$STAGE"
+( cd "$OUT/stage" && zip -qr "$ZIP" "$PKG_NAME" )
+rm -rf "$OUT/stage"
 echo "==> $ZIP"
 
 if [ -e "$OUT/mini_installer.exe" ]; then

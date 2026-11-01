@@ -302,16 +302,25 @@ function Invoke-Build {
 
     if ($Package) {
         Write-Step "empacotando (.zip + setup.exe) em .\dist"
-        $sh = Get-Command 'sh' -ErrorAction SilentlyContinue
-        if (-not $sh) {
-            Write-Warn2 "'sh' nao encontrado (precisa de Git Bash/MSYS). Pulei o empacotamento; copie manualmente de $absOut."
+        $env:ROOT = $Root; $env:SRC = $Src; $env:DIST = (Join-Path $Root 'dist')
+        $env:PKG_NAME = 'hacker-browser'
+        $env:VERSION = (Get-Content (Join-Path $Root 'VERSION') -ErrorAction SilentlyContinue | Select-Object -First 1)
+        if (-not $env:VERSION) { $env:VERSION = '0.0.0-dev' }
+
+        # Preferimos o packer nativo (sem sh/zip); caímos no package.sh só se ele
+        # sumir. Git for Windows traz git mas NAO traz zip, entao o .sh falharia.
+        $ps1 = Join-Path $Root 'packaging\windows\package.ps1'
+        if (Test-Path $ps1) {
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ps1 -Cpu $Cpu
+            if ($LASTEXITCODE -ne 0) { throw "package.ps1 falhou (exit $LASTEXITCODE)" }
         } else {
-            $env:ROOT = $Root; $env:SRC = $Src; $env:DIST = (Join-Path $Root 'dist')
-            $env:PKG_NAME = 'hacker-browser'
-            $env:VERSION = (Get-Content (Join-Path $Root 'VERSION') -ErrorAction SilentlyContinue | Select-Object -First 1)
-            if (-not $env:VERSION) { $env:VERSION = '0.0.0-dev' }
-            & $sh.Source (Join-Path $Root 'packaging\windows\package.sh') $Cpu
-            if ($LASTEXITCODE -ne 0) { throw "package.sh falhou (exit $LASTEXITCODE)" }
+            $sh = Get-Command 'sh' -ErrorAction SilentlyContinue
+            if (-not $sh) {
+                Write-Warn2 "'sh' nao encontrado (precisa de Git Bash/MSYS) e sem package.ps1. Pulei o empacotamento; copie manualmente de $absOut."
+            } else {
+                & $sh.Source (Join-Path $Root 'packaging\windows\package.sh') $Cpu
+                if ($LASTEXITCODE -ne 0) { throw "package.sh falhou (exit $LASTEXITCODE)" }
+            }
         }
     }
 }
