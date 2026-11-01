@@ -53,8 +53,14 @@ base::Value NumTag(const char* v) {
   return base::Value(std::move(d));
 }
 
-// Converte uma v8::String em UTF-8 (sem disparar JS).
+// Converte uma v8::String em UTF-8 (sem disparar JS). O Local PODE vir vazio —
+// GetConstructorName()/GetSource()/GetName()/Description() retornam Local vazio
+// para objetos exóticos (Proxy, proto nulo, etc.); chamar ->Utf8Length() num
+// Local vazio é null-deref (AV). Trata vazio como string vazia (#0009).
 std::string Utf8(v8::Isolate* isolate, v8::Local<v8::String> s) {
+  if (s.IsEmpty()) {
+    return std::string();
+  }
   size_t len = s->Utf8Length(isolate);
   std::string out(len, '\0');
   s->WriteUtf8(isolate, out.data(), len);
@@ -185,6 +191,14 @@ class Encoder {
   base::Value EncodeObject(v8::Local<v8::Object> obj, int depth) {
     if (depth >= opts_.max_depth) {
       return Truncated("depth");
+    }
+    // Objeto global (window/globalThis): o receiver da maioria das chamadas em
+    // escopo global é o proxy global. Percorrê-lo recursivamente dispara
+    // centenas de getters nativos de DOM/Web API por chamada instrumentada —
+    // custo enorme e uma superfície de crash grande (getters nativos podem
+    // faultar em estados exóticos). Não tem valor de captura; só o marcamos.
+    if (!context_.IsEmpty() && obj->StrictEquals(context_->Global())) {
+      return base::Value(Tag("global"));
     }
     // Ciclos.
     for (const auto& seen : visited_) {

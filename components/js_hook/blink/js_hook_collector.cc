@@ -139,13 +139,23 @@ void TraceCallback(v8::Isolate* isolate,
                    v8::Local<v8::Value> value,
                    v8::Local<v8::Value>* argv,
                    int argc) {
+  // Guarda de teardown (#0009). O encoder roda getters JS (volta ao JS); fazer
+  // isso num isolate/contexto em término ou já destruído é use-after-free e
+  // derruba o renderer com STATUS_ACCESS_VIOLATION. É a corrida que mata páginas
+  // que navegam/redirecionam (ex.: telas de login) com crypto/rede async em voo:
+  // a operação async resolve e re-dispara o hook sobre um contexto que está
+  // sendo desmontado. Abortar cedo é sempre seguro (só deixamos de gravar uma
+  // chamada no fim da vida do contexto).
+  if (isolate->IsExecutionTerminating()) {
+    return;
+  }
   v8::HandleScope scope(isolate);
   v8::Local<v8::Context> context = isolate->GetCurrentContext();
   if (context.IsEmpty()) {
     return;
   }
   ExecutionContext* ec = ExecutionContext::From(context);
-  if (!ec) {
+  if (!ec || ec->IsContextDestroyed()) {
     return;
   }
   const SecurityOrigin* origin = ec->GetSecurityOrigin();
@@ -196,8 +206,18 @@ void JsHookCollector::Record(bool is_return,
                              v8::Local<v8::Value> value,
                              v8::Local<v8::Value>* argv,
                              int argc) {
+  // Defesa em profundidade: a mesma guarda de teardown do TraceCallback. O
+  // encoder abaixo roda getters JS, então nunca pode operar sobre um contexto
+  // em término/destruído (UAF -> AV). Ver TraceCallback (#0009).
+  if (isolate->IsExecutionTerminating()) {
+    return;
+  }
   v8::Local<v8::Context> context = isolate->GetCurrentContext();
   if (context.IsEmpty()) {
+    return;
+  }
+  ExecutionContext* ec = GetExecutionContext();
+  if (!ec || ec->IsContextDestroyed()) {
     return;
   }
   EnsureRemote();  // liga o pipe durante a execução (nunca no teardown).
