@@ -1130,7 +1130,7 @@ _HOOK_STRINGS_DEF = """void AddHookStrings(content::WebUIDataSource* html_source
       u"Calls whose class (receiver, argument or return value) or function "
       u"name matches a pattern are NOT recorded. Wildcards allowed "
       u"(e.g. HTML*Element, CSS*, *Event). Pre-filled with HTML/DOM render "
-      u"noise.");
+      u"and framework noise (webpack, Zone.js, obfuscation runtime).");
   html_source->AddString("hookAddExcludePlaceholder", u"HTML*Element");
   html_source->AddString("hookExportKeysLabel", u"Export key material");
   html_source->AddString(

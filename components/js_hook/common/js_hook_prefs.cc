@@ -37,6 +37,15 @@ constexpr const char* kDefaultExcludedClasses[] = {
     "Window", "Navigator", "Location", "History", "Screen", "VisualViewport",
     // Coleções internas comuns de framework.
     "WeakMap", "WeakSet",
+    // Plumbing/ruído de VOLUME sem valor de monitoramento, casando por NOME de
+    // função (medido em SPAs reais; ver docs/CUSTOM.md #0009):
+    //   _0x*                -> runtime de ofuscação (decodificadores de string
+    //                          chamados em loop; ~56% das chamadas numa página).
+    //   __webpack_require__* -> resolvedor de módulos do webpack.
+    //   Zone.js (Angular)    -> agendador de tarefas/microtasks.
+    "_0x*", "__webpack_require__*",
+    "scheduleTask", "invokeTask", "runTask", "_transitionTo",
+    "_updateTaskCount", "drainMicroTaskQueue", "runGuarded",
 };
 
 }  // namespace
