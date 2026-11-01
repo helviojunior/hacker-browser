@@ -53,6 +53,7 @@ o script edita o fonte lendo os insumos da raiz, e **falha ruidosamente** se um
 | 0008 | NTP | New Tab Page customizada (hero com imagem de fundo) | `assets/images/background_image.png` + `packaging/newtab/newtab.template.html` | `chrome/browser/ui/webui/new_tab_page/new_tab_page_ui.cc` | `customize.py` — request filter + CSP na data source |
 | 0009 | Instrumentação | Hook de TODA chamada JS → SQLite (host, script, stack, args, retorno) | `components/js_hook/` | `v8/…bytecode-generator.cc` + runtime + Mojo + Blink collector + `components/hacker_js_hook/` | **Estágios 1, 1b e 2 implementados (todas as TUs compilam, incl. lint)**: serviço SQLite, encoder (#6), fork do V8, collector no Blink, binders dos 4 contextos, config via prefs e a página `chrome://settings/hook` (toggle + allowlist + export-keys). Falta: validação de runtime em build completo — ver [JS_HOOK.md](JS_HOOK.md) |
 | 0010 | Extensão | Proxy switcher EMBUTIDO (pré-instalado, habilitado, pin no toolbar), Burp 127.0.0.1:8080 pré-cadastrado | `proxy_src/` | `chrome/browser/resources/hacker_proxy/` (overlay) + component_loader + allowlist + component_extension_resources.grd + extension_constants.h + extension_prefs.cc (pin) | **OK (compila)** — component extension via `customize.py` `customize_proxy_extension`. ID `gfkodojckfbfepeeabdhhfbjkpnigjeg` |
+| 0011 | Sandbox (Win) | Desliga AppContainer/LPAC p/ o `.zip` portátil rodar por duplo-clique de qualquer pasta (sem o ACE `ALL APPLICATION PACKAGES`) | — | `sandbox/policy/win/sandbox_win.cc` | `customize.py` — `IsAppContainerEnabledForSandbox` → `return false` |
 
 <!--
 Modelo de linha:
@@ -224,6 +225,40 @@ quê** e **como reaplicar**. Exemplo do formato a seguir:
 **Riscos no rebase:** `BRANDING` muda de formato ocasionalmente; conferir as
 chaves `PRODUCT_FULLNAME` / `PRODUCT_SHORTNAME` após o sync.
 -->
+
+### 0011 — AppContainer/LPAC OFF (portátil roda sem o ACE) — só Windows
+
+**Sintoma:** o navegador extraído do `.zip` **sobe e sai sem abrir janela**. No
+stderr: `sandbox_win.cc ... Sandbox cannot access executable ... Access is
+denied (0x5)` seguido de `FATAL ... DCHECK failed` (build com
+`DCHECK_ALWAYS_ON`).
+
+**Causa:** o Chromium usa **AppContainer** para alguns processos (o *network
+service* SEMPRE; *proxy resolver*; etc.). Antes de criar esses filhos, ele faz
+um `AccessCheck` do SID do AppContainer sobre o próprio `chrome.exe`
+(`AddAppContainerProfileToConfig`). O mecanismo depende do ACE
+**`ALL APPLICATION PACKAGES`** (`S-1-15-2-1`) no diretório — que o **instalador
+grava**, mas que um `.zip` **não carrega** (o formato ZIP não guarda ACLs do
+Windows). Sem o ACE, o `AccessCheck` falha e a criação do processo filho é
+abortada → sem janela. `Program Files` herda esse ACE; uma pasta comum (Desktop,
+`%LOCALAPPDATA%`, zip extraído) não.
+
+**Correção (`customize.py` `customize_disable_appcontainer`):** troca o corpo de
+`SandboxWin::IsAppContainerEnabledForSandbox` por `return false`, desligando o
+AppContainer/LPAC para todos os tipos de processo. Os filhos passam a usar o
+sandbox de **token restrito**, que não faz esse `AccessCheck` — então o portátil
+roda por **duplo-clique de qualquer pasta**, sem depender do ACE.
+
+**Trade-off:** o *network service* (e os demais que usavam LPAC) perdem a camada
+extra do AppContainer, ficando apenas com o sandbox de token restrito. Aceitável
+para um navegador de teste de segurança; o instalador continua gravando o ACE,
+então quem instalar mantém o diretório pronto de qualquer forma.
+
+**Âncora/risco no rebase:** assinatura
+`bool SandboxWin::IsAppContainerEnabledForSandbox(...)` em
+`sandbox/policy/win/sandbox_win.cc`. No-op fora do checkout Windows (o arquivo
+não existe). Se a função for renomeada/movida no upstream, o `_replace_body`
+falha ruidosamente.
 
 ## Seção: Build / GN
 

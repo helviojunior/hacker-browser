@@ -50,6 +50,9 @@ CERT_ME = '// <<< HACKER_BROWSER_IGNORE_CERT'
 # #0005 — ignorar HSTS
 TRANSPORT_SECURITY = SRC / 'net' / 'http' / 'transport_security_state.cc'
 
+# #0011 — desligar AppContainer/LPAC (portátil roda sem o ACE no diretório)
+SANDBOX_WIN = SRC / 'sandbox' / 'policy' / 'win' / 'sandbox_win.cc'
+
 # #0006 — remover UI de certificado/TLS
 SECURITY_TS = (SRC / 'chrome' / 'browser' / 'resources' / 'settings' / 'privacy_page'
                / 'security' / 'security_page.html.ts')
@@ -1400,6 +1403,42 @@ def customize_proxy_extension() -> int:
     return changes
 
 
+# -- #0011: desliga AppContainer/LPAC (portátil roda sem o ACE) --------------
+
+def customize_disable_appcontainer() -> int:
+    """#0011: AppContainer/LPAC OFF — só Windows.
+
+    O Chromium usa AppContainer para alguns processos (o network service
+    SEMPRE; proxy resolver; etc.). Antes de criar esses filhos, ele faz um
+    AccessCheck do SID do AppContainer sobre o próprio chrome.exe
+    (sandbox_win.cc, AddAppContainerProfileToConfig). Num diretório comum —
+    como o .zip portátil extraído — falta o ACE "ALL APPLICATION PACKAGES", o
+    AccessCheck falha ("Sandbox cannot access executable ... Access is denied")
+    e a criação do processo filho é abortada: o navegador sobe e sai sem abrir
+    janela. O instalador grava esse ACE no diretório de instalação; um .zip não
+    carrega ACLs do Windows. Desligamos o AppContainer para que o portátil rode
+    por duplo-clique de qualquer pasta (passa a usar o sandbox de token
+    restrito, que não faz esse AccessCheck).
+
+    No-op fora do Windows (o arquivo só existe no checkout com o alvo win)."""
+    if not SANDBOX_WIN.is_file():
+        return 0
+    text = SANDBOX_WIN.read_text(encoding='utf-8')
+    orig = text
+    text = _replace_body(
+        text,
+        r'bool\s+SandboxWin::IsAppContainerEnabledForSandbox\s*\([^{]*\)\s*\{',
+        '\n  // HACKER_BROWSER (docs/CUSTOM.md #0011): AppContainer/LPAC desligado\n'
+        '  // para o navegador portátil (zip) rodar por duplo-clique de qualquer\n'
+        '  // pasta, sem depender do ACE "ALL APPLICATION PACKAGES" no diretório.\n'
+        '  return false;\n',
+        'IsAppContainerEnabledForSandbox')
+    if text != orig:
+        SANDBOX_WIN.write_text(text, encoding='utf-8')
+        return 1
+    return 0
+
+
 def main() -> int:
     if os.environ.get('SKIP_CUSTOMIZE'):
         print('==> SKIP_CUSTOMIZE: customizações puladas')
@@ -1432,9 +1471,11 @@ def main() -> int:
     n_icons = customize_icons()
     n_jshook = customize_js_hook()
     n_proxy = customize_proxy_extension()
+    n_appc = customize_disable_appcontainer()
     print(f'==> OK — branding:{n_brand} about:{n_about} product-name:{n_pname} '
           f'user-agent:{n_ua} cert:{n_cert} hsts:{n_hsts} ui-tls:{n_ui} '
-          f'newtab:{n_newtab} ícones:{n_icons} js-hook:{n_jshook} proxy:{n_proxy}')
+          f'newtab:{n_newtab} ícones:{n_icons} js-hook:{n_jshook} proxy:{n_proxy} '
+          f'appcontainer-off:{n_appc}')
     return 0
 
 
