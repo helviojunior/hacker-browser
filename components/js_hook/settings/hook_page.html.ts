@@ -54,6 +54,35 @@ export function getHtml(this: SettingsHookPageElement) {
 
   <div class="cr-row hr">
     <div class="flex cr-padded-text">
+      <div aria-hidden="true">$i18n{hookExcludeScriptsLabel}</div>
+      <div class="secondary">$i18n{hookExcludeScriptsSubLabel}</div>
+    </div>
+  </div>
+  <div class="cr-row continuation">
+    <cr-input id="hbExcludeScriptInput" class="flex"
+        placeholder="$i18n{hookAddExcludeScriptPlaceholder}"
+        .value="${this.newExcludedScript_}"
+        @value-changed="${this.onNewExcludedScriptValueChanged_}"
+        @keydown="${this.onNewExcludedScriptKeydown_}">
+    </cr-input>
+    <div class="separator"></div>
+    <cr-button @click="${this.onAddExcludedScriptClick_}">
+      $i18n{hookAddUrlButton}
+    </cr-button>
+  </div>
+  ${this.excludedScripts_.map((url, index) => html`
+    <div class="cr-row continuation">
+      <div class="flex url-item">${url}</div>
+      <div class="separator"></div>
+      <cr-icon-button iron-icon="cr:delete" data-index="${index}"
+          title="$i18n{hookRemoveUrl}"
+          @click="${this.onRemoveExcludedScriptClick_}">
+      </cr-icon-button>
+    </div>
+  `)}
+
+  <div class="cr-row hr">
+    <div class="flex cr-padded-text">
       <div aria-hidden="true">$i18n{hookExcludeLabel}</div>
       <div class="secondary">$i18n{hookExcludeSubLabel}</div>
     </div>

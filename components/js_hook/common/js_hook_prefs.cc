@@ -48,6 +48,24 @@ constexpr const char* kDefaultExcludedClasses[] = {
     "_updateTaskCount", "drainMicroTaskQueue", "runGuarded",
 };
 
+// Defaults da exclusion-list de SCRIPTS: frameworks e, principalmente,
+// analytics/telemetria de terceiros que vivem em arquivos .js SEPARADOS do
+// bundle do app (medido em SPAs reais: ~40% das chamadas). NÃO inclui o bundle
+// principal (main.*.js), que tem a lógica do app. Casa o script_url por curinga
+// (os hashes no nome mudam a cada deploy). O usuário edita em
+// chrome://settings/hook.
+constexpr const char* kDefaultExcludedScripts[] = {
+    // Framework em arquivos separados (não o bundle principal do app).
+    "*/polyfills*.js", "*/node_modules_*", "*src_bootstrap*",
+    // Analytics / telemetria / RUM de terceiros.
+    "*ruxitagentjs*",           // Dynatrace
+    "*googletagmanager.com/*",  // Google Tag Manager
+    "*adobedtm.com/*",          // Adobe Launch / DTM
+    "*go-mpulse.net/*",         // Akamai mPulse
+    "*boomerang*",              // Boomerang RUM
+    "*hotjar*",                 // Hotjar
+};
+
 }  // namespace
 
 void RegisterProfilePrefs(PrefRegistrySimple* registry) {
@@ -62,6 +80,12 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
     excluded.Append(c);
   }
   registry->RegisterListPref(kExcludedClasses, std::move(excluded));
+
+  base::ListValue excluded_scripts;
+  for (const char* c : kDefaultExcludedScripts) {
+    excluded_scripts.Append(c);
+  }
+  registry->RegisterListPref(kExcludedScripts, std::move(excluded_scripts));
 }
 
 }  // namespace hacker_js_hook::prefs

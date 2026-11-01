@@ -28,6 +28,7 @@ import {getHtml} from './hook_page.html.js';
 
 const MONITORED_URLS_PREF = 'hacker_browser.js_hook.monitored_urls';
 const EXCLUDED_CLASSES_PREF = 'hacker_browser.js_hook.excluded_classes';
+const EXCLUDED_SCRIPTS_PREF = 'hacker_browser.js_hook.excluded_scripts';
 
 const SettingsHookPageElementBase =
     PrefServiceObserverMixinLit(WebUiListenerMixinLit(CrLitElement));
@@ -50,6 +51,8 @@ export class SettingsHookPageElement extends SettingsHookPageElementBase
     return {
       urls_: {type: Array},
       newUrl_: {type: String},
+      excludedScripts_: {type: Array},
+      newExcludedScript_: {type: String},
       excluded_: {type: Array},
       newExcluded_: {type: String},
     };
@@ -57,6 +60,8 @@ export class SettingsHookPageElement extends SettingsHookPageElementBase
 
   protected accessor urls_: string[] = [];
   protected accessor newUrl_: string = '';
+  protected accessor excludedScripts_: string[] = [];
+  protected accessor newExcludedScript_: string = '';
   protected accessor excluded_: string[] = [];
   protected accessor newExcluded_: string = '';
 
@@ -66,6 +71,9 @@ export class SettingsHookPageElement extends SettingsHookPageElementBase
     // mudança. Guardamos o ARRAY (pref.value), não o PrefObject inteiro.
     this.addPrefObserver<string[]>(MONITORED_URLS_PREF, pref => {
       this.urls_ = pref.value ? [...pref.value] : [];
+    });
+    this.addPrefObserver<string[]>(EXCLUDED_SCRIPTS_PREF, pref => {
+      this.excludedScripts_ = pref.value ? [...pref.value] : [];
     });
     this.addPrefObserver<string[]>(EXCLUDED_CLASSES_PREF, pref => {
       this.excluded_ = pref.value ? [...pref.value] : [];
@@ -104,6 +112,39 @@ export class SettingsHookPageElement extends SettingsHookPageElementBase
         PrefService.getInstance().getPref<string[]>(MONITORED_URLS_PREF).value;
     PrefService.getInstance().setPrefValue(
         MONITORED_URLS_PREF, current.filter((_, i) => i !== index));
+  }
+
+  protected onNewExcludedScriptValueChanged_(e: CustomEvent<{value: string}>) {
+    this.newExcludedScript_ = e.detail.value;
+  }
+
+  protected onNewExcludedScriptKeydown_(e: KeyboardEvent) {
+    if (e.key === 'Enter') {
+      this.onAddExcludedScriptClick_();
+    }
+  }
+
+  protected onAddExcludedScriptClick_() {
+    const input = this.shadowRoot.querySelector<CrInputElement>(
+        '#hbExcludeScriptInput');
+    const value =
+        ((input && input.value) || this.newExcludedScript_ || '').trim();
+    if (!value) {
+      return;
+    }
+    PrefService.getInstance().appendPrefListItem(EXCLUDED_SCRIPTS_PREF, value);
+    this.newExcludedScript_ = '';
+    if (input) {
+      input.value = '';
+    }
+  }
+
+  protected onRemoveExcludedScriptClick_(e: Event) {
+    const index = Number((e.currentTarget as HTMLElement).dataset['index']);
+    const current =
+        PrefService.getInstance().getPref<string[]>(EXCLUDED_SCRIPTS_PREF).value;
+    PrefService.getInstance().setPrefValue(
+        EXCLUDED_SCRIPTS_PREF, current.filter((_, i) => i !== index));
   }
 
   protected onNewExcludedValueChanged_(e: CustomEvent<{value: string}>) {

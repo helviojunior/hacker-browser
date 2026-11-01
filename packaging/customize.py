@@ -867,6 +867,16 @@ def _js_hook_cfg_block() -> str:
         '      command_line->AppendSwitchASCII(hacker_js_hook::switches::kJsHookExclude,\n'
         '                                      base::JoinString(hb_excl, ","));\n'
         '    }\n'
+        '    std::vector<std::string> hb_excl_scripts;\n'
+        '    for (const base::Value& hb_v :\n'
+        '         prefs->GetList(hacker_js_hook::prefs::kExcludedScripts)) {\n'
+        '      if (hb_v.is_string()) hb_excl_scripts.push_back(hb_v.GetString());\n'
+        '    }\n'
+        '    if (!hb_excl_scripts.empty()) {\n'
+        '      command_line->AppendSwitchASCII(\n'
+        '          hacker_js_hook::switches::kJsHookExcludeScripts,\n'
+        '          base::JoinString(hb_excl_scripts, ","));\n'
+        '    }\n'
         '    // Liga a emissão no V8 sem sobrescrever um --js-flags já presente.\n'
         '    std::string hb_js =\n'
         '        command_line->GetSwitchValueASCII(blink::switches::kJavaScriptFlags);\n'
@@ -1124,6 +1134,14 @@ _HOOK_STRINGS_DEF = """void AddHookStrings(content::WebUIDataSource* html_source
   html_source->AddString("hookAddUrlPlaceholder", u"*.target.com");
   html_source->AddString("hookAddUrlButton", u"Add");
   html_source->AddString("hookRemoveUrl", u"Remove");
+  html_source->AddString("hookExcludeScriptsLabel", u"Excluded scripts (URLs)");
+  html_source->AddString(
+      "hookExcludeScriptsSubLabel",
+      u"Calls originating from a script whose URL matches a pattern are NOT "
+      u"recorded (checked before anything else). Wildcards allowed "
+      u"(e.g. */polyfills*.js, *ruxitagentjs*). Pre-filled with common "
+      u"third-party analytics and separate framework bundles.");
+  html_source->AddString("hookAddExcludeScriptPlaceholder", u"*/polyfills*.js");
   html_source->AddString("hookExcludeLabel", u"Excluded classes / functions");
   html_source->AddString(
       "hookExcludeSubLabel",
@@ -1210,6 +1228,8 @@ def _js_hook_settings() -> int:
             '  (*s_allowlist)[hacker_js_hook::prefs::kMonitoredUrls] =\n'
             '      settings_api::PrefType::kList;\n'
             '  (*s_allowlist)[hacker_js_hook::prefs::kExcludedClasses] =\n'
+            '      settings_api::PrefType::kList;\n'
+            '  (*s_allowlist)[hacker_js_hook::prefs::kExcludedScripts] =\n'
             '      settings_api::PrefType::kList;\n'
             '  (*s_allowlist)[hacker_js_hook::prefs::kExportKeys] =\n'
             '      settings_api::PrefType::kBoolean;\n'

@@ -35,6 +35,7 @@ bool g_config_loaded = false;
 bool g_export_keys = false;
 std::vector<std::string>* g_allow = nullptr;
 std::vector<std::string>* g_exclude = nullptr;  // exclusion-list (#0009)
+std::vector<std::string>* g_exclude_scripts = nullptr;  // por script_url (#0009)
 
 void LoadConfig() {
   if (g_config_loaded) {
@@ -57,6 +58,29 @@ void LoadConfig() {
                                          base::SPLIT_WANT_NONEMPTY)) {
     g_exclude->push_back(p);
   }
+  g_exclude_scripts = new std::vector<std::string>();
+  std::string excl_scripts =
+      cl->GetSwitchValueASCII(hacker_js_hook::switches::kJsHookExcludeScripts);
+  for (const auto& p : base::SplitString(excl_scripts, ",",
+                                         base::TRIM_WHITESPACE,
+                                         base::SPLIT_WANT_NONEMPTY)) {
+    g_exclude_scripts->push_back(p);
+  }
+}
+
+// true => a chamada veio de um script cuja URL casa a exclusion-list de
+// scripts. Barato e sem estado: descarta ANTES de codificar os argumentos.
+bool ScriptExcluded(const std::string& script_url) {
+  LoadConfig();
+  if (g_exclude_scripts->empty() || script_url.empty()) {
+    return false;
+  }
+  for (const std::string& pat : *g_exclude_scripts) {
+    if (base::MatchPattern(script_url, pat)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool HostAllowed(const std::string& host) {
@@ -233,7 +257,15 @@ void JsHookCollector::Record(bool is_return,
     function_line = frame->GetLineNumber();
   }
 
-  // Exclusion-list: pula ruído de render HTML / DOM / CSSOM / eventos.
+  // Exclusion-list por SCRIPT (mais barata: descarta sem olhar args/classes).
+  // Corta frameworks/terceiros que vivem em .js separados (polyfills, Zone.js,
+  // GTM, Dynatrace, Adobe, Hotjar, ...).
+  if (ScriptExcluded(script_url)) {
+    return;
+  }
+
+  // Exclusion-list por classe/função: pula ruído de render HTML/DOM/CSSOM/eventos
+  // e plumbing (Zone.js/_0x*/webpack) dentro de bundles.
   if (ShouldExclude(isolate, is_return, function_name, value, argv, argc)) {
     return;
   }

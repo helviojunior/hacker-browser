@@ -20,6 +20,11 @@ inline constexpr char kJsHookExportKeys[] = "hacker-js-hook-export-keys";
 // partir da pref kExcludedClasses de chrome://settings/hook.
 inline constexpr char kJsHookExclude[] = "hacker-js-hook-exclude";
 
+// Exclusion-list de SCRIPTS: padrões de URL (.js) separados por vírgula cujas
+// chamadas NÃO são monitoradas (ex.: "*/polyfills*.js,*ruxitagentjs*").
+// Empurrado pelo browser a partir da pref kExcludedScripts.
+inline constexpr char kJsHookExcludeScripts[] = "hacker-js-hook-exclude-scripts";
+
 }  // namespace hacker_js_hook::switches
 
 #endif  // COMPONENTS_HACKER_JS_HOOK_COMMON_JS_HOOK_SWITCHES_H_

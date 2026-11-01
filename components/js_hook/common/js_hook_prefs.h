@@ -20,6 +20,14 @@ inline constexpr char kMonitoredUrls[] = "hacker_browser.js_hook.monitored_urls"
 inline constexpr char kExcludedClasses[] =
     "hacker_browser.js_hook.excluded_classes";
 
+// list<string> — URLs de SCRIPT (.js) NÃO monitoradas. Casa o script_url da
+// chamada por curinga (*, ?) via base::MatchPattern (ex.: "*/polyfills*.js",
+// "*ruxitagentjs*"). É mais barato que a exclusão por classe/função (descarta a
+// chamada ANTES de codificar) e ideal p/ cortar frameworks/terceiros que vivem
+// em arquivos separados. Vem com defaults (ver RegisterProfilePrefs).
+inline constexpr char kExcludedScripts[] =
+    "hacker_browser.js_hook.excluded_scripts";
+
 // bool — exporta material de CryptoKeys extraíveis (segredos!). Off por padrão.
 inline constexpr char kExportKeys[] = "hacker_browser.js_hook.export_keys";
 
