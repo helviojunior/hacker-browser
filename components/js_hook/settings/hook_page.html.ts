@@ -17,6 +17,13 @@ export function getHtml(this: SettingsHookPageElement) {
       sub-label="$i18n{hookEnabledSubLabel}">
   </settings-toggle-button>
 
+  <settings-toggle-button
+      class="hr"
+      pref-key="hacker_browser.js_hook.export_keys"
+      label="$i18n{hookExportKeysLabel}"
+      sub-label="$i18n{hookExportKeysWarning}">
+  </settings-toggle-button>
+
   <div class="cr-row">
     <div class="flex cr-padded-text">
       <div aria-hidden="true">$i18n{hookUrlsLabel}</div>
@@ -73,13 +80,6 @@ export function getHtml(this: SettingsHookPageElement) {
       </cr-icon-button>
     </div>
   `)}
-
-  <settings-toggle-button
-      class="hr"
-      pref-key="hacker_browser.js_hook.export_keys"
-      label="$i18n{hookExportKeysLabel}"
-      sub-label="$i18n{hookExportKeysWarning}">
-  </settings-toggle-button>
 </settings-section>
 <!--_html_template_end_-->`;
 }
