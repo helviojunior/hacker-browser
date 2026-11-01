@@ -120,17 +120,55 @@ try {
     $za.Dispose()
 }
 
-Remove-Item $stageRoot -Recurse -Force
 $zipMB = [math]::Round((Get-Item $zip).Length / 1MB, 1)
 Write-Host "==> $zip  ($zipMB MB)"
 
-# --- mini_installer -> setup.exe ------------------------------------------
-$mi = Join-Path $out 'mini_installer.exe'
-if (Test-Path $mi) {
-    $setup = Join-Path $dist "$pkg-$version-windows-$Cpu-setup.exe"
-    Copy-Item $mi -Destination $setup -Force
-    $setupMB = [math]::Round((Get-Item $setup).Length / 1MB, 1)
-    Write-Host "==> $setup  ($setupMB MB)"
+# --- setup.exe: instalador com WIZARD (Inno Setup) ------------------------
+# Preferimos o instalador grafico (installer.iss) compilado pelo ISCC: telas de
+# boas-vindas / pasta / progresso / conclusao, entrada em "Adicionar/Remover
+# programas" e, por usar AppId fixo + limpeza da pasta, SUBSTITUI a versao
+# anterior ao reinstalar. Usa como payload o MESMO "stage" do .zip.
+# Fallback (ISCC ausente): copia o mini_installer silencioso do Chromium.
+$setup = Join-Path $dist "$pkg-$version-windows-$Cpu-setup.exe"
+$iss   = Join-Path $PSScriptRoot 'installer.iss'
+
+$iscc = $null
+foreach ($p in @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+                 "$env:ProgramFiles\Inno Setup 6\ISCC.exe")) {
+    if (Test-Path $p) { $iscc = $p; break }
 }
+if (-not $iscc) {
+    $found = Get-ChildItem 'C:\Program Files (x86)\', 'C:\Program Files\' `
+        -Filter ISCC.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($found) { $iscc = $found.FullName }
+}
+
+$madeWizard = $false
+if ($iscc -and (Test-Path $iss)) {
+    if (Test-Path $setup) { Remove-Item $setup -Force }
+    & $iscc "/DSrcDir=$stageTop" "/DAppVer=$version" "/DOutDir=$dist" `
+            "/DOutName=$pkg-$version-windows-$Cpu-setup" "/DAppCpu=$Cpu" $iss
+    if ($LASTEXITCODE -eq 0 -and (Test-Path $setup)) {
+        $madeWizard = $true
+        $setupMB = [math]::Round((Get-Item $setup).Length / 1MB, 1)
+        Write-Host "==> $setup  ($setupMB MB)  [wizard Inno Setup]"
+    } else {
+        Write-Host "  [WARN] ISCC falhou (exit $LASTEXITCODE); caindo no mini_installer." -ForegroundColor Yellow
+    }
+} else {
+    Write-Host "  [WARN] Inno Setup/ISCC nao encontrado: setup.exe sera o mini_installer SILENCIOSO (sem wizard). Instale o Inno Setup 6 p/ gerar o wizard." -ForegroundColor Yellow
+}
+
+if (-not $madeWizard) {
+    $mi = Join-Path $out 'mini_installer.exe'
+    if (Test-Path $mi) {
+        Copy-Item $mi -Destination $setup -Force
+        $setupMB = [math]::Round((Get-Item $setup).Length / 1MB, 1)
+        Write-Host "==> $setup  ($setupMB MB)  [mini_installer silencioso]"
+    }
+}
+
+# O stage so e removido DEPOIS do instalador (o ISCC le os arquivos dele).
+Remove-Item $stageRoot -Recurse -Force
 
 Get-ChildItem $dist -Filter "*windows-$Cpu*" | Format-Table Name, @{N='MB'; E={[math]::Round($_.Length/1MB,1)}} -AutoSize
