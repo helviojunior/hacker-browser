@@ -241,6 +241,19 @@ void JsHookCollector::Record(bool is_return,
   hacker_js_hook::EncodeOptions opts;
   opts.export_keys = g_export_keys;
 
+  // CRÍTICO: o encoder percorre objetos e pode disparar getters de acessores e
+  // traps de Proxy, que são código JS. Executar JS ANINHADO aqui — o hook roda
+  // no prólogo da função instrumentada, antes do corpo dela — corrompe o estado
+  // de execução/IC da função externa e causa AV (STATUS_ACCESS_VIOLATION) em JS
+  // normal logo depois (visto em callbacks de Array.some/reduce). Proibimos a
+  // execução de JS durante o encode: um getter/trap passa a LANÇAR, o que os
+  // TryCatch do encoder capturam (registrando "throws"), em vez de rodar. Reads
+  // de dados simples (sem acessor), Utf8, nomes de construtor e enumeração de
+  // objetos comuns não executam JS e seguem funcionando.
+  v8::Isolate::DisallowJavascriptExecutionScope no_js(
+      isolate,
+      v8::Isolate::DisallowJavascriptExecutionScope::THROW_ON_FAILURE);
+
   auto rec = hacker_js_hook::mojom::JsCallRecord::New();
   rec->ts_ms = (base::Time::Now() - base::Time::UnixEpoch()).InMilliseconds();
   rec->url_host = host_;

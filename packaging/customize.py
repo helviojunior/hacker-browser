@@ -957,18 +957,17 @@ def _js_hook_collector() -> int:
 
 
 def _v8_enter_block() -> str:
+    # ATENÇÃO: NÃO marshale registradores aqui (receiver/parâmetros via
+    # MoveRegister). Fazê-lo no prólogo corrompe o register frame do
+    # interpretador e deixa registradores com o valor ZAP do V8 (0xbeadbeef/
+    # 0xaa...), causando AV (STATUS_ACCESS_VIOLATION) ora no encoder do hook,
+    # ora na própria execução do script. Espelhamos EXATAMENTE o padrão do
+    # kTraceEnter stock do V8 (um CallRuntime sem args); o
+    # Runtime_HackerBrowserTraceEnter lê o receiver + argumentos reais do frame
+    # JS do chamador (fonte autoritativa, sempre válida).
     return (f'  {V8_ENTER_MB}\n'
             '  if (v8_flags.hacker_js_hook_trace) {\n'
-            '    RegisterAllocationScope hb_scope(this);\n'
-            '    int hb_n = closure_scope()->num_parameters();\n'
-            '    RegisterList hb_args =\n'
-            '        register_allocator()->NewRegisterList(1 + hb_n);\n'
-            '    builder()->MoveRegister(builder()->Receiver(), hb_args[0]);\n'
-            '    for (int hb_i = 0; hb_i < hb_n; ++hb_i) {\n'
-            '      builder()->MoveRegister(builder()->Parameter(hb_i),\n'
-            '                              hb_args[1 + hb_i]);\n'
-            '    }\n'
-            '    builder()->CallRuntime(Runtime::kHackerBrowserTraceEnter, hb_args);\n'
+            '    builder()->CallRuntime(Runtime::kHackerBrowserTraceEnter);\n'
             '  }\n'
             f'  {V8_ENTER_ME}\n')
 

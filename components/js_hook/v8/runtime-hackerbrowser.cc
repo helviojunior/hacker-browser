@@ -15,6 +15,7 @@
 #include "include/v8-local-handle.h"
 #include "src/api/api-inl.h"
 #include "src/execution/arguments-inl.h"
+#include "src/execution/frames-inl.h"
 #include "src/execution/isolate.h"
 #include "src/handles/handles-inl.h"
 #include "src/objects/objects-inl.h"
@@ -44,30 +45,60 @@ void SetHackerBrowserTraceCallback(HackerBrowserTraceCallback cb) {
 namespace internal {
 
 RUNTIME_FUNCTION(Runtime_HackerBrowserTraceEnter) {
+  // NÃO recebe argumentos pelo bytecode (o ENTER espelha o kTraceEnter stock:
+  // um CallRuntime sem args — marshalar registradores no prólogo corrompe o
+  // register frame do interpretador e gera AV/ZAP). O receiver e os argumentos
+  // reais da função instrumentada são lidos aqui, do frame JS do chamador, que
+  // é a fonte autoritativa e sempre válida.
   HackerBrowserTraceCallback cb =
       g_hb_trace_cb.load(std::memory_order_relaxed);
   if (cb && !g_hb_in_trace) {
     ReentryGuard guard;
     HandleScope scope(isolate);
     v8::Isolate* api_isolate = reinterpret_cast<v8::Isolate*>(isolate);
-    int argc = args.length();
-    std::vector<v8::Local<v8::Value>> locals;
-    locals.reserve(argc);
-    for (int i = 0; i < argc; ++i) {
-      locals.push_back(Utils::Convert<Object, v8::Value>(args.at<Object>(i)));
+
+    JavaScriptStackFrameIterator it(isolate);
+    if (!it.done()) {
+      JavaScriptFrame* frame = it.frame();
+      // Contagem de argumentos REALMENTE passados (não a formal): slots de
+      // parâmetros declarados mas não passados contêm o valor ZAP do V8. Ver
+      // kHbZap abaixo como rede extra.
+      constexpr Address kHbZap = static_cast<Address>(0xdeadbeedbeadbeef);
+      int argc = static_cast<int>(frame->GetActualArgumentCount());
+      if (argc < 0) argc = 0;
+      if (argc > 256) argc = 256;  // teto defensivo
+      std::vector<v8::Local<v8::Value>> locals;
+      locals.reserve(argc);
+      for (int i = 0; i < argc; ++i) {
+        Tagged<Object> p = frame->GetParameter(i);
+        if (p.ptr() == kHbZap) continue;
+        locals.push_back(
+            Utils::Convert<Object, v8::Value>(Handle<Object>(p, isolate)));
+      }
+      Tagged<Object> recv_obj = frame->receiver();
+      v8::Local<v8::Value> recv =
+          recv_obj.ptr() == kHbZap
+              ? v8::Local<v8::Value>()
+              : Utils::Convert<Object, v8::Value>(
+                    Handle<Object>(recv_obj, isolate));
+      cb(api_isolate, /*is_return=*/false, recv,
+         locals.empty() ? nullptr : locals.data(),
+         static_cast<int>(locals.size()));
     }
-    v8::Local<v8::Value> recv =
-        argc > 0 ? locals[0] : v8::Local<v8::Value>();
-    cb(api_isolate, /*is_return=*/false, recv,
-       argc > 1 ? locals.data() + 1 : nullptr, argc > 1 ? argc - 1 : 0);
   }
   return ReadOnlyRoots(isolate).undefined_value();
 }
 
 RUNTIME_FUNCTION(Runtime_HackerBrowserTraceExit) {
-  // args[0] é o valor de retorno; devolvemos o mesmo para preservar o
-  // acumulador (igual ao Runtime_TraceExit).
-  Tagged<Object> result = args[0];
+  // Devolve o valor de retorno (args[0]) para preservar o acumulador (igual ao
+  // Runtime_TraceExit stock).
+  //
+  // CRÍTICO (causa de AV/ZAP): NÃO cachear args[0] num Tagged<Object> cru ANTES
+  // do callback. O encoder aloca na heap do V8 e pode disparar GC, que MOVE os
+  // objetos; um ponteiro cru capturado antes fica OBSOLETO (stale) e devolvê-lo
+  // ao acumulador faz a função retornar lixo -> STATUS_ACCESS_VIOLATION na
+  // execução seguinte. `args` é raiz de GC: re-ler `args[0]` DEPOIS do encoder
+  // devolve o ponteiro já atualizado pelo GC.
   HackerBrowserTraceCallback cb =
       g_hb_trace_cb.load(std::memory_order_relaxed);
   if (cb && !g_hb_in_trace) {
@@ -78,7 +109,7 @@ RUNTIME_FUNCTION(Runtime_HackerBrowserTraceExit) {
         Utils::Convert<Object, v8::Value>(args.at<Object>(0));
     cb(api_isolate, /*is_return=*/true, ret, nullptr, 0);
   }
-  return result;
+  return args[0];  // re-lido após o encoder (GC-safe)
 }
 
 }  // namespace internal
