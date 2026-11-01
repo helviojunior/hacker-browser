@@ -190,12 +190,16 @@ Windows** para empacotar a toolchain MSVC).
 > Unix). Depois de instalar o VS + SDK (passos 1–2):
 >
 > ```powershell
-> .\packaging\windows\build.ps1 -Bootstrap        # clona depot_tools + fetch chromium (horas, ~100 GB)
-> .\packaging\windows\build.ps1 -CheckOnly        # só verifica a toolchain
-> .\packaging\windows\build.ps1 -Cpu x64          # verifica e compila (release)
-> .\packaging\windows\build.ps1 -Cpu arm64 -Fast  # build DEV (component) p/ arm64
-> .\packaging\windows\build.ps1 -Cpu x64 -Package # compila e gera .zip/.exe em dist\
+> .\packaging\windows\build.ps1 -Bootstrap          # clona depot_tools + fetch chromium (horas, ~100 GB)
+> .\packaging\windows\build.ps1 -CheckOnly          # só verifica a toolchain
+> .\packaging\windows\build.ps1 -Cpu x64            # verifica, compila E empacota (.zip + setup.exe em dist\)
+> .\packaging\windows\build.ps1 -Cpu x64 -NoPackage # só compila (sem empacotar)
+> .\packaging\windows\build.ps1 -Cpu arm64 -Fast    # build DEV (component) p/ arm64
 > ```
+>
+> O empacotamento (`.zip` portátil **+** `setup.exe`/instalador em `dist\`) roda
+> por **padrão** ao final do build; use `-NoPackage` para só compilar. (A flag
+> antiga `-Package` virou no-op, aceita por compatibilidade.)
 >
 > `-Bootstrap` e o build podem ser encadeados: `... -Bootstrap -Cpu x64` faz
 > tudo de ponta a ponta. Aceita `-NoHistory` para um checkout raso.

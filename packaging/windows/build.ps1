@@ -24,13 +24,19 @@
     relinks incrementais em segundos. Sem esta flag, faz o build de release
     (component off, framework monolitico).
 
+.PARAMETER NoPackage
+    Pula o empacotamento: so compila (gera out\win-<cpu>\chrome.exe +
+    mini_installer.exe, sem copiar nada p/ .\dist). Por PADRAO o build JA
+    empacota (.zip + setup.exe) ao final.
+
 .PARAMETER Package
-    Apos o build, empacota em .\dist (.zip + setup.exe) via
-    packaging\windows\package.sh. Requer um shell POSIX com `zip` (Git Bash).
+    DEPRECADO: empacotar passou a ser o padrao, entao esta flag nao tem mais
+    efeito (e aceita por compatibilidade). Para NAO empacotar, use -NoPackage.
 
 .EXAMPLE
     .\packaging\windows\build.ps1 -CheckOnly
-    .\packaging\windows\build.ps1 -Cpu x64
+    .\packaging\windows\build.ps1 -Cpu x64              # compila E empacota (.zip + setup.exe)
+    .\packaging\windows\build.ps1 -Cpu x64 -NoPackage   # so compila
     .\packaging\windows\build.ps1 -Cpu arm64 -Fast
 #>
 [CmdletBinding()]
@@ -41,7 +47,8 @@ param(
     [switch]$NoHistory,
     [switch]$CheckOnly,
     [switch]$Fast,
-    [switch]$Package
+    [switch]$NoPackage,
+    [switch]$Package   # DEPRECADO: empacotar e o padrao; aceito por compat (no-op).
 )
 
 Set-StrictMode -Version Latest
@@ -301,6 +308,11 @@ function Invoke-Build {
     }
 
     if ($Package) {
+        Write-Warn2 "-Package e DEPRECADO (empacotar virou o padrao); ignore-a. Use -NoPackage p/ so compilar."
+    }
+    if ($NoPackage) {
+        Write-Step "empacotamento PULADO (-NoPackage): artefatos em $absOut (copie manualmente se precisar)"
+    } else {
         Write-Step "empacotando (.zip + setup.exe) em .\dist"
         $env:ROOT = $Root; $env:SRC = $Src; $env:DIST = (Join-Path $Root 'dist')
         $env:PKG_NAME = 'hacker-browser'
