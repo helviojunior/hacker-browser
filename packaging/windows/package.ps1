@@ -82,6 +82,20 @@ foreach ($d in $dirs) {
     if (Test-Path $p) { Copy-Item $p -Destination $stageTop -Recurse -Force }
 }
 
+# Manifesto do assembly SxS da versao (ex.: 159.0.8132.0.manifest). O chrome.exe
+# tem um manifesto embutido que declara dependencia desse assembly privado
+# win32 (nome = versao do Chromium, ex.: '159.0.8132.0'); o Windows o resolve
+# procurando '<versao>.manifest' ao lado do exe. Sem ele, o processo aborta no
+# loader com "The application has failed to start because its side-by-side
+# configuration is incorrect" (Event Log SideBySide: "Dependent Assembly
+# <versao> could not be found"). O nome e dinamico -> copiamos todos os
+# *.manifest do topo do out.
+$manifests = @(Get-ChildItem -LiteralPath $out -Filter '*.manifest' -File)
+if (-not $manifests) {
+    throw "sem *.manifest em ${out} (assembly SxS da versao) - build incompleto; o zip nao iniciaria"
+}
+foreach ($m in $manifests) { Copy-Item $m.FullName -Destination $stageTop -Force }
+
 # --- Zip (nativo, sem dependencias) ---------------------------------------
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
 $zip = Join-Path $dist "$pkg-$version-windows-$Cpu.zip"

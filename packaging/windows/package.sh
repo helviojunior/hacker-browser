@@ -41,6 +41,14 @@ for p in "$OUT"/chrome_*.dll; do [ -e "$p" ] && cp -a "$p" "$STAGE/" || true; do
 for d in locales resources MEIPreload; do
     [ -d "$OUT/$d" ] && cp -a "$OUT/$d" "$STAGE/" || true
 done
+# Manifesto do assembly SxS da versao (ex.: 159.0.8132.0.manifest). O chrome.exe
+# declara dependencia de um assembly privado win32 cujo nome e a versao do
+# Chromium; o loader o resolve procurando "<versao>.manifest" ao lado do exe.
+# Sem ele o processo nem inicia ("side-by-side configuration is incorrect").
+# Nome dinamico -> copia todo *.manifest do topo do out.
+mf=0
+for p in "$OUT"/*.manifest; do [ -e "$p" ] && { cp -a "$p" "$STAGE/"; mf=1; } || true; done
+[ "$mf" = 1 ] || { echo "sem *.manifest em $OUT (assembly SxS da versao) — build incompleto; o zip nao iniciaria" >&2; exit 1; }
 
 mkdir -p "$DIST"
 ZIP="$DIST/$PKG_NAME-$VERSION-windows-$CPU.zip"
