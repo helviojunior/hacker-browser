@@ -44,6 +44,8 @@ COMPONENTS_STRINGS_GRD = SRC / 'components' / 'components_chromium_strings.grd'
 # #0004 — aceitar qualquer certificado
 CHROME_MAIN_DELEGATE = SRC / 'chrome' / 'app' / 'chrome_main_delegate.cc'
 BAD_FLAGS = SRC / 'chrome' / 'browser' / 'ui' / 'startup' / 'bad_flags_prompt.cc'
+# #0013 — dica no diálogo "Page Unresponsive" (hook JS deixa a SPA lenta)
+GENERATED_RESOURCES_GRD = SRC / 'chrome' / 'app' / 'generated_resources.grd'
 CERT_MB = '// >>> HACKER_BROWSER_IGNORE_CERT (docs/CUSTOM.md #0004)'
 CERT_ME = '// <<< HACKER_BROWSER_IGNORE_CERT'
 
@@ -512,6 +514,39 @@ def customize_force_flags() -> int:
         block, FORCE_FLAGS_MB, FORCE_FLAGS_ME, CHROME_MAIN_DELEGATE)
     if new != text:
         CHROME_MAIN_DELEGATE.write_text(new, encoding='utf-8')
+        return 1
+    return 0
+
+
+def customize_hangmonitor_hint() -> int:
+    """#0013: adiciona dica ao diálogo "Page Unresponsive".
+
+    Com o hook de chamadas JS (#0009) ligado, cada função JS é instrumentada e a
+    SPA (ex.: Angular) fica tão lenta que o Chrome mostra "Page Unresponsive".
+    Anexamos ao corpo (IDS_BROWSER_HANGMONITOR_RENDERER) a explicação e a
+    sugestão de clicar em "Wait". Idempotente (marcador no próprio texto)."""
+    if not GENERATED_RESOURCES_GRD.is_file():
+        raise CustomizeError(f'não encontrado: {GENERATED_RESOURCES_GRD}')
+    text = GENERATED_RESOURCES_GRD.read_text(encoding='utf-8')
+    hint = (' O Hacker Browser está monitorando as chamadas JavaScript desta '
+            'página (hook JS ligado), o que normalmente deixa o site lento — '
+            'clique em "Wait" e aguarde.')
+    if 'monitorando as chamadas JavaScript' in text:
+        return 0
+    pairs = [
+        ('You can wait for it to become responsive or exit the page.',
+         'You can wait for it to become responsive or exit the page.' + hint),
+        ('You can wait for them to become responsive or exit the pages.',
+         'You can wait for them to become responsive or exit the pages.' + hint),
+    ]
+    orig = text
+    for old, new in pairs:
+        if old not in text:
+            raise CustomizeError(
+                f'string do hang dialog não encontrada: {old!r} (layout mudou?)')
+        text = text.replace(old, new, 1)
+    if text != orig:
+        GENERATED_RESOURCES_GRD.write_text(text, encoding='utf-8')
         return 1
     return 0
 
@@ -1645,6 +1680,7 @@ def main() -> int:
     n_cert = customize_ignore_cert_errors()
     n_flags = customize_force_flags()
     n_flags += customize_hide_nosandbox_warning()
+    n_flags += customize_hangmonitor_hint()
     n_hsts = customize_disable_hsts()
     n_ui = customize_hide_tls_ui()
     n_newtab = customize_newtab(brand, version)
