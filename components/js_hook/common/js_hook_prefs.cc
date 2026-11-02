@@ -82,6 +82,8 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
   registry->RegisterListPref(kMonitoredUrls);
   registry->RegisterBooleanPref(kNativeHooks, false);
   registry->RegisterBooleanPref(kExportKeys, false);
+  registry->RegisterBooleanPref(kStacktrace, true);
+  registry->RegisterIntegerPref(kStacktraceDepth, 5);
 
   base::ListValue excluded;
   for (const char* c : kDefaultExcludedClasses) {

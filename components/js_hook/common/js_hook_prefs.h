@@ -36,6 +36,15 @@ inline constexpr char kNativeHooks[] = "hacker_browser.js_hook.native_hooks";
 // bool — exporta material de CryptoKeys extraíveis (segredos!). Off por padrão.
 inline constexpr char kExportKeys[] = "hacker_browser.js_hook.export_keys";
 
+// bool — captura o stacktrace (quem chamou quem) em cada chamada. On por padrão.
+// Em páginas pesadas com o monitor de bytecode ligado, encarece cada chamada e
+// aumenta o DB; desligue p/ capturar só nome/script/args/retorno.
+inline constexpr char kStacktrace[] = "hacker_browser.js_hook.stacktrace";
+
+// int — profundidade (nº de frames) do stacktrace capturado. Default 5.
+inline constexpr char kStacktraceDepth[] =
+    "hacker_browser.js_hook.stacktrace_depth";
+
 // Registra as prefs acima (chamar no registro de prefs do profile).
 void RegisterProfilePrefs(PrefRegistrySimple* registry);
 

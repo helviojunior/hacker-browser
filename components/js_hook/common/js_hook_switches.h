@@ -30,6 +30,11 @@ inline constexpr char kJsHookExcludeScripts[] = "hacker-js-hook-exclude-scripts"
 // bytecode. Empurrado pelo browser a partir da pref kNativeHooks.
 inline constexpr char kJsHookNative[] = "hacker-js-hook-native";
 
+// Profundidade do stacktrace capturado por chamada (nº de frames). Valor 0
+// DESLIGA a captura de stacktrace. Empurrado pelo browser a partir das prefs
+// kStacktrace (liga/desliga) + kStacktraceDepth (profundidade).
+inline constexpr char kJsHookStackDepth[] = "hacker-js-hook-stack-depth";
+
 }  // namespace hacker_js_hook::switches
 
 #endif  // COMPONENTS_HACKER_JS_HOOK_COMMON_JS_HOOK_SWITCHES_H_

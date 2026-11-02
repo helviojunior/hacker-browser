@@ -932,6 +932,14 @@ def _js_hook_cfg_block() -> str:
         '          hacker_js_hook::switches::kJsHookExcludeScripts,\n'
         '          base::JoinString(hb_excl_scripts, ","));\n'
         '    }\n'
+        '    // Stacktrace: profundidade efetiva numa flag só (0 = desligado).\n'
+        '    const int hb_depth =\n'
+        '        prefs->GetBoolean(hacker_js_hook::prefs::kStacktrace)\n'
+        '            ? prefs->GetInteger(hacker_js_hook::prefs::kStacktraceDepth)\n'
+        '            : 0;\n'
+        '    command_line->AppendSwitchASCII(\n'
+        '        hacker_js_hook::switches::kJsHookStackDepth,\n'
+        '        std::to_string(hb_depth));\n'
         '  }\n'
         '  if (hb_native) {\n'
         '    command_line->AppendSwitch(hacker_js_hook::switches::kJsHookNative);\n'
@@ -1247,6 +1255,13 @@ _HOOK_STRINGS_DEF = """void AddHookStrings(content::WebUIDataSource* html_source
       "hookExportKeysWarning",
       u"Also capture private keys and certificates the page handles. Secrets "
       u"are written to disk unencrypted. Authorized testing only.");
+  html_source->AddString("hookStacktraceLabel", u"Capture stack trace");
+  html_source->AddString(
+      "hookStacktraceSubLabel",
+      u"Record the call stack (who called whom) for every captured call. "
+      u"Increases per-call cost and database size on heavy pages when the "
+      u"bytecode monitor is on; turn off to keep only name/script/args/return.");
+  html_source->AddString("hookStackDepthLabel", u"Stack trace depth (frames)");
 }
 
 """
@@ -1346,6 +1361,10 @@ def _js_hook_settings() -> int:
         '      settings_api::PrefType::kBoolean;\n'
         '  (*s_allowlist)[hacker_js_hook::prefs::kExportKeys] =\n'
         '      settings_api::PrefType::kBoolean;\n'
+        '  (*s_allowlist)[hacker_js_hook::prefs::kStacktrace] =\n'
+        '      settings_api::PrefType::kBoolean;\n'
+        '  (*s_allowlist)[hacker_js_hook::prefs::kStacktraceDepth] =\n'
+        '      settings_api::PrefType::kNumber;\n'
         f'  {JS_HOOK_PREFS_ME}\n')
     pu = pu.replace(anchor, anchor + block, 1)
     if pu != orig_pu:

@@ -31,7 +31,24 @@ export function getHtml(this: SettingsHookPageElement) {
       sub-label="$i18n{hookExportKeysWarning}">
   </settings-toggle-button>
 
-  <div class="cr-row">
+  <settings-toggle-button
+      class="hr"
+      pref-key="hacker_browser.js_hook.stacktrace"
+      label="$i18n{hookStacktraceLabel}"
+      sub-label="$i18n{hookStacktraceSubLabel}">
+  </settings-toggle-button>
+
+  <div class="cr-row continuation">
+    <div class="flex cr-padded-text">
+      <div aria-hidden="true">$i18n{hookStackDepthLabel}</div>
+    </div>
+    <cr-input id="hbStackDepth" type="number" min="1" max="64"
+        .value="${String(this.stackDepth_)}"
+        @value-changed="${this.onStackDepthValueChanged_}">
+    </cr-input>
+  </div>
+
+  <div class="cr-row hr">
     <div class="flex cr-padded-text">
       <div aria-hidden="true">$i18n{hookUrlsLabel}</div>
       <div class="secondary">$i18n{hookUrlsSubLabel}</div>

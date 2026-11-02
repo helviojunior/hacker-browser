@@ -29,6 +29,7 @@ import {getHtml} from './hook_page.html.js';
 const MONITORED_URLS_PREF = 'hacker_browser.js_hook.monitored_urls';
 const EXCLUDED_CLASSES_PREF = 'hacker_browser.js_hook.excluded_classes';
 const EXCLUDED_SCRIPTS_PREF = 'hacker_browser.js_hook.excluded_scripts';
+const STACK_DEPTH_PREF = 'hacker_browser.js_hook.stacktrace_depth';
 
 const SettingsHookPageElementBase =
     PrefServiceObserverMixinLit(WebUiListenerMixinLit(CrLitElement));
@@ -55,6 +56,7 @@ export class SettingsHookPageElement extends SettingsHookPageElementBase
       newExcludedScript_: {type: String},
       excluded_: {type: Array},
       newExcluded_: {type: String},
+      stackDepth_: {type: Number},
     };
   }
 
@@ -64,6 +66,7 @@ export class SettingsHookPageElement extends SettingsHookPageElementBase
   protected accessor newExcludedScript_: string = '';
   protected accessor excluded_: string[] = [];
   protected accessor newExcluded_: string = '';
+  protected accessor stackDepth_: number = 5;
 
   override connectedCallback() {
     super.connectedCallback();
@@ -78,6 +81,21 @@ export class SettingsHookPageElement extends SettingsHookPageElementBase
     this.addPrefObserver<string[]>(EXCLUDED_CLASSES_PREF, pref => {
       this.excluded_ = pref.value ? [...pref.value] : [];
     });
+    this.addPrefObserver<number>(STACK_DEPTH_PREF, pref => {
+      this.stackDepth_ = (pref.value ?? 5);
+    });
+  }
+
+  protected onStackDepthValueChanged_(e: CustomEvent<{value: string}>) {
+    const n = Number(e.detail.value);
+    // Ignora intermediários inválidos (vazio, 0, fora de 1..64) enquanto digita:
+    // não grava nem reseta o campo. Só persiste valores válidos.
+    if (!Number.isFinite(n) || n < 1 || n > 64) {
+      return;
+    }
+    const v = Math.round(n);
+    this.stackDepth_ = v;
+    PrefService.getInstance().setPrefValue(STACK_DEPTH_PREF, v);
   }
 
   protected onNewUrlValueChanged_(e: CustomEvent<{value: string}>) {

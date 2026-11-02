@@ -17,9 +17,12 @@
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
 #include "third_party/blink/public/platform/task_type.h"
+#include "base/location.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/platform/bindings/v8_binding.h"
+#include "third_party/blink/renderer/platform/heap/persistent.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+#include "third_party/blink/renderer/platform/wtf/functional.h"
 #include "v8/include/v8-container.h"
 #include "v8/include/v8-context.h"
 #include "v8/include/v8-debug.h"
@@ -45,6 +48,8 @@ std::vector<std::string>* g_allow = nullptr;
 std::vector<std::string>* g_exclude = nullptr;  // exclusion-list (#0009)
 std::vector<std::string>* g_exclude_scripts = nullptr;  // por script_url (#0009)
 bool g_native_hooks = false;  // hook de funções nativas (shim JS) (#0009)
+// Profundidade do stacktrace: >0 captura N frames; 0 desliga. Default 5.
+int g_stack_depth = 5;
 
 // Nome de recurso sintético do shim nativo: usamos p/ pular os frames do shim
 // ao achar o script_url do CHAMADOR real da página.
@@ -80,6 +85,16 @@ void LoadConfig() {
     g_exclude_scripts->push_back(p);
   }
   g_native_hooks = cl->HasSwitch(hacker_js_hook::switches::kJsHookNative);
+  // Stacktrace: valor da flag = profundidade (0 desliga). Ausente => default 5.
+  if (cl->HasSwitch(hacker_js_hook::switches::kJsHookStackDepth)) {
+    int depth = 0;
+    if (base::StringToInt(
+            cl->GetSwitchValueASCII(
+                hacker_js_hook::switches::kJsHookStackDepth),
+            &depth)) {
+      g_stack_depth = depth < 0 ? 0 : (depth > 64 ? 64 : depth);
+    }
+  }
 }
 
 // true => a chamada veio de um script cuja URL casa a exclusion-list de
@@ -118,22 +133,26 @@ std::string Utf8(v8::Isolate* isolate, v8::Local<v8::Value> v) {
   return *value ? std::string(*value, value.length()) : std::string();
 }
 
-// Profundidade máxima da stack capturada por chamada (limita custo/tamanho).
-constexpr int kStackMaxFrames = 32;
+// Teto absoluto de frames que o V8 captura por chamada (limita custo/tamanho);
+// a profundidade efetiva vem da config (g_stack_depth).
+constexpr int kStackMaxFrames = 64;
 
 // Serializa uma v8::StackTrace no formato "função@url:linha:coluna", um frame
-// por linha (estilo do stack de console do SpiderMonkey/Firefox). Frames do
-// shim nativo (#0009) são pulados quando skip_shim=true, pra stack refletir só
-// o código da página (quem realmente chamou a função). Não executa JS.
+// por linha (estilo do stack de console do SpiderMonkey/Firefox), limitado a
+// `max_frames` frames de SAÍDA. Frames do shim nativo (#0009) são pulados
+// quando skip_shim=true, pra stack refletir só o código da página (quem
+// realmente chamou a função). Não executa JS.
 std::string FormatStackTrace(v8::Isolate* isolate,
                              v8::Local<v8::StackTrace> trace,
-                             bool skip_shim) {
-  if (trace.IsEmpty()) {
+                             bool skip_shim,
+                             int max_frames) {
+  if (trace.IsEmpty() || max_frames <= 0) {
     return std::string();
   }
   std::string out;
+  int emitted = 0;
   const int n = trace->GetFrameCount();
-  for (int i = 0; i < n; ++i) {
+  for (int i = 0; i < n && emitted < max_frames; ++i) {
     v8::Local<v8::StackFrame> frame = trace->GetFrame(isolate, i);
     if (frame.IsEmpty()) {
       continue;
@@ -153,6 +172,7 @@ std::string FormatStackTrace(v8::Isolate* isolate,
     out += base::NumberToString(frame->GetLineNumber());
     out += ':';
     out += base::NumberToString(frame->GetColumn());
+    ++emitted;
   }
   return out;
 }
@@ -459,8 +479,11 @@ void JsHookCollector::Record(bool is_return,
 
   std::string script_url, function_name;
   int function_line = 0;
+  // Precisamos SEMPRE do frame 0 (script_url/função), mesmo com stacktrace
+  // desligado -> captura pelo menos 1 frame; se ligado, g_stack_depth frames.
+  const int hb_cap = g_stack_depth > 0 ? g_stack_depth : 1;
   v8::Local<v8::StackTrace> trace = v8::StackTrace::CurrentStackTrace(
-      isolate, kStackMaxFrames, v8::StackTrace::kDetailed);
+      isolate, hb_cap, v8::StackTrace::kDetailed);
   if (!trace.IsEmpty() && trace->GetFrameCount() > 0) {
     v8::Local<v8::StackFrame> frame = trace->GetFrame(isolate, 0);
     script_url = Utf8(isolate, frame->GetScriptNameOrSourceURL());
@@ -511,7 +534,8 @@ void JsHookCollector::Record(bool is_return,
   rec->script_url = script_url;
   rec->function_name = function_name;
   rec->function_line = function_line;
-  rec->stacktrace = FormatStackTrace(isolate, trace, /*skip_shim=*/false);
+  rec->stacktrace =
+      FormatStackTrace(isolate, trace, /*skip_shim=*/false, g_stack_depth);
   if (is_return) {
     rec->return_json =
         hacker_js_hook::EncodeValue(isolate, context, value, opts);
@@ -527,7 +551,9 @@ void JsHookCollector::Record(bool is_return,
 
   batch_.push_back(std::move(rec));
   if (batch_.size() >= 32) {
-    Flush();
+    Flush();  // lote cheio: envia já
+  } else {
+    ScheduleFlush();  // baixo volume: garante envio em ~1s
   }
 }
 
@@ -554,8 +580,17 @@ void JsHookCollector::RecordNative(const std::string& name,
   // e frames sem URL, achando o primeiro script real que invocou a função.
   std::string script_url;
   int function_line = 0;
+  // Capturamos frames suficientes p/ PULAR os do shim e achar o chamador real,
+  // mesmo com stacktrace desligado (mín. 10); se ligado, depth + margem p/ os
+  // frames do shim, teto 64.
+  int hb_cap = g_stack_depth > 0 ? g_stack_depth + 6 : 0;
+  if (hb_cap < 10) {
+    hb_cap = 10;
+  } else if (hb_cap > kStackMaxFrames) {
+    hb_cap = kStackMaxFrames;
+  }
   v8::Local<v8::StackTrace> trace = v8::StackTrace::CurrentStackTrace(
-      isolate, kStackMaxFrames, v8::StackTrace::kDetailed);
+      isolate, hb_cap, v8::StackTrace::kDetailed);
   if (!trace.IsEmpty()) {
     int n = trace->GetFrameCount();
     for (int i = 0; i < n; ++i) {
@@ -595,7 +630,8 @@ void JsHookCollector::RecordNative(const std::string& name,
   rec->function_line = function_line;
   // Pula os frames do shim p/ a stack refletir só o código da página (quem
   // chamou fetch/crypto/etc.).
-  rec->stacktrace = FormatStackTrace(isolate, trace, /*skip_shim=*/true);
+  rec->stacktrace =
+      FormatStackTrace(isolate, trace, /*skip_shim=*/true, g_stack_depth);
   // SAFETY: argv tem `argc` elementos válidos (montado pelo HbNativeCallback).
   auto args = UNSAFE_BUFFERS(
       base::span(argv, static_cast<size_t>(argc < 0 ? 0 : argc)));
@@ -608,7 +644,9 @@ void JsHookCollector::RecordNative(const std::string& name,
 
   batch_.push_back(std::move(rec));
   if (batch_.size() >= 32) {
-    Flush();
+    Flush();  // lote cheio: envia já
+  } else {
+    ScheduleFlush();  // baixo volume: garante envio em ~1s
   }
 }
 
@@ -631,6 +669,27 @@ void JsHookCollector::Flush() {
   }
   remote_->Record(std::move(batch_));
   batch_.clear();
+}
+
+void JsHookCollector::ScheduleFlush() {
+  if (flush_scheduled_) {
+    return;
+  }
+  ExecutionContext* ec = GetExecutionContext();
+  if (!ec || ec->IsContextDestroyed()) {
+    return;
+  }
+  flush_scheduled_ = true;
+  ec->GetTaskRunner(TaskType::kInternalDefault)
+      ->PostDelayedTask(
+          FROM_HERE,
+          BindOnce(&JsHookCollector::OnFlushTimer, WrapWeakPersistent(this)),
+          base::Seconds(1));
+}
+
+void JsHookCollector::OnFlushTimer() {
+  flush_scheduled_ = false;
+  Flush();
 }
 
 void JsHookCollector::ContextDestroyed() {

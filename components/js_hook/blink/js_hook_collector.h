@@ -77,12 +77,18 @@ class JsHookCollector final : public GarbageCollected<JsHookCollector>,
  private:
   void EnsureRemote();
   void Flush();
+  // Agenda um Flush atrasado (~1s) se ainda não houver um agendado. Garante que
+  // capturas de BAIXO volume (ex.: só hook nativo) cheguem ao DB sem depender de
+  // encher o lote (32) nem do ContextDestroyed (que um kill abrupto pula).
+  void ScheduleFlush();
+  void OnFlushTimer();
 
   std::string host_;
   std::string context_type_;
   std::vector<hacker_js_hook::mojom::JsCallRecordPtr> batch_
       ALLOW_DISCOURAGED_TYPE("lote de StructPtr mojo (move-only, off-heap)");
   HeapMojoRemote<hacker_js_hook::mojom::JsHookRecorder> remote_;
+  bool flush_scheduled_ = false;
 };
 
 }  // namespace blink
