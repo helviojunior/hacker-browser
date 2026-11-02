@@ -29,6 +29,12 @@ class JsHookDatabase {
   // Insere um lote de registros numa única transação (abre preguiçosamente).
   void InsertBatch(std::vector<mojom::JsCallRecordPtr> batch);
 
+  // Insere linhas ESTRUTURADAS (tabelas crypto/keys). O JSON montado pelo shim
+  // (#0009) vem em args_json; host/script/ts seguem no registro. Parse
+  // best-effort; abre preguiçosamente.
+  void InsertCrypto(std::vector<mojom::JsCallRecordPtr> rows);
+  void InsertKeys(std::vector<mojom::JsCallRecordPtr> rows);
+
  private:
   bool InitSchema();
 

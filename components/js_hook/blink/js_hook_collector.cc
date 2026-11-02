@@ -275,13 +275,139 @@ constexpr char kNativeShim[] = R"JS(
 (function(){
   'use strict';
   var N = globalThis.__hbNative;
+  var EXP = !!globalThis.__hbExp;   // export_keys: libera tabela keys + material
   try { delete globalThis.__hbNative; } catch(e){}
+  try { delete globalThis.__hbExp; } catch(e){}
   if (typeof N !== 'function' || globalThis.__hbN_) return;
   try { Object.defineProperty(globalThis, '__hbN_', {value: 1}); }
   catch(e){ try { globalThis.__hbN_ = 1; } catch(e2){} }
   // Um ÚNICO report por chamada: N(nome, argsArray, retArray). retArray tem 0
   // elementos (sem retorno/erro) ou 1 (o valor de retorno; p/ async, o resolvido).
   function rep(name, args, ret){ try { N(name, args, ret); } catch(e){} }
+
+  // originais (p/ o próprio shim não se auto-capturar)
+  var oBtoa = globalThis.btoa;
+  var oStringify = (globalThis.JSON && JSON.stringify) || null;
+  function b64(buf){
+    try {
+      var b;
+      if (buf instanceof ArrayBuffer) b = new Uint8Array(buf);
+      else if (buf && buf.buffer instanceof ArrayBuffer)
+        b = new Uint8Array(buf.buffer, buf.byteOffset||0, buf.byteLength);
+      else return null;
+      var s='', CH=0x8000;
+      for (var i=0;i<b.length;i+=CH)
+        s += String.fromCharCode.apply(null, b.subarray(i, i+CH));
+      return oBtoa(s);
+    } catch(e){ return null; }
+  }
+  function utf8(buf){
+    try {
+      var b;
+      if (buf instanceof ArrayBuffer) b = new Uint8Array(buf);
+      else if (buf && buf.buffer instanceof ArrayBuffer)
+        b = new Uint8Array(buf.buffer, buf.byteOffset||0, buf.byteLength);
+      else return null;
+      var t = new TextDecoder('utf-8', {fatal:true}).decode(b);
+      if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(t)) return null;
+      return t;
+    } catch(e){ return null; }
+  }
+  function send(marker, obj){
+    try { if (oStringify) rep(marker, [oStringify(obj)], []); } catch(e){}
+  }
+
+  // ---- rastreio de chaves: id por CryptoKey (= id_handshake) ----------------
+  var CK = globalThis.CryptoKey;
+  var keyMap = (typeof WeakMap!=='undefined') ? new WeakMap() : null;
+  var keySeq = 0;
+  var oExportKey = (globalThis.crypto && crypto.subtle && crypto.subtle.exportKey)
+                   ? crypto.subtle.exportKey.bind(crypto.subtle) : null;
+  function keyClass(n){
+    if(!n) return null;
+    if(n.indexOf('RSA')===0) return 'RSA';
+    if(n.indexOf('AES')===0) return 'AES';
+    if(n==='ECDSA'||n==='ECDH'||n.indexOf('EC')===0) return 'EC';
+    if(n.indexOf('HMAC')===0) return 'HMAC';
+    if(n.indexOf('Ed')===0||n.indexOf('X25519')===0||n.indexOf('X448')===0) return 'EdDSA';
+    if(n.indexOf('PBKDF')===0||n.indexOf('HKDF')===0) return 'KDF';
+    return n;
+  }
+  function keyMeta(id, k){
+    var alg = k.algorithm || {};
+    var h = alg.hash ? (alg.hash.name || alg.hash) : null;
+    return { id:id, key_type:k.type||null, algorithm:alg.name||null,
+      key_class:keyClass(alg.name),
+      has_private_key:(k.type==='private'||k.type==='secret')?1:0,
+      extractable:k.extractable?1:0, usages:(k.usages||[]).join(','),
+      key_size:alg.modulusLength||alg.length||null, curve:alg.namedCurve||null,
+      hash:h };
+  }
+  function regKey(k, rawMaterial){
+    if (!CK || !(k instanceof CK)) return 0;
+    var id = keyMap ? keyMap.get(k) : 0;
+    if (id) return id;
+    id = ++keySeq;
+    if (keyMap) { try { keyMap.set(k, id); } catch(e){} }
+    if (EXP) {
+      var meta = keyMeta(id, k);
+      if (rawMaterial != null) {
+        if (typeof rawMaterial === 'string') meta.raw_b64 = null, meta.jwk = rawMaterial;
+        else if (rawMaterial && rawMaterial.kty) { try { meta.jwk = oStringify(rawMaterial); } catch(e){} }
+        else meta.raw_b64 = b64(rawMaterial);
+        send('__hbkey__', meta);
+      } else if (k.extractable && oExportKey) {
+        var fmt = (k.type==='public'||k.type==='private') ? 'jwk' : 'raw';
+        try {
+          oExportKey(fmt, k).then(function(ex){
+            if (fmt==='jwk') { try { meta.jwk = oStringify(ex); } catch(e){} }
+            else meta.raw_b64 = b64(ex);
+            send('__hbkey__', meta);
+          }, function(){ send('__hbkey__', meta); });
+        } catch(e){ send('__hbkey__', meta); }
+      } else {
+        send('__hbkey__', meta);
+      }
+    }
+    return id;
+  }
+
+  // ---- tabela crypto: uma linha por operação --------------------------------
+  function algName(a){ return (typeof a==='string') ? a : (a && a.name) || null; }
+  function algIv(a){ if(!a||typeof a==='string') return null; var v=a.iv||a.counter||a.nonce; return v?b64(v):null; }
+  function algHash(a){ var h=a&&a.hash; return h?(h.name||h):null; }
+  var OPS = {
+    encrypt:{flow:'enc',  key:1, data:2, alg:0, out:'cipher'},
+    decrypt:{flow:'dec',  key:1, data:2, alg:0, out:'clear'},
+    sign:   {flow:'sign', key:1, data:2, alg:0, out:'cipher'},
+    verify: {flow:'verify',key:1, data:3, alg:0, out:'bool'},
+    digest: {flow:'digest',key:-1,data:1, alg:0, out:'cipher'},
+    deriveBits:{flow:'derive',key:1,data:-1,alg:0, out:'cipher'},
+    wrapKey:{flow:'wrap', key:2, data:-1, alg:3, out:'cipher'},
+    unwrapKey:{flow:'unwrap',key:2,data:1, alg:3, out:'cipher', retKey:true}
+  };
+  function cryptoReport(method, args, ret){
+    try {
+      var spec = OPS[method]; if (!spec) return;
+      var alg = args[spec.alg];
+      var kid = (spec.key>=0) ? regKey(args[spec.key]) : 0;
+      if (spec.retKey && ret) regKey(ret);
+      var inBuf = (spec.data>=0) ? args[spec.data] : null;
+      var clearBuf=null, cipherBuf=null;
+      if (spec.out==='clear') { cipherBuf=inBuf; clearBuf=ret; }
+      else if (spec.out==='bool') { clearBuf=inBuf; }
+      else { clearBuf=inBuf; cipherBuf=ret; }
+      send('__hbcrypto__', {
+        id_handshake: kid||0, algorithm: algName(alg)||method,
+        init_key: kid?('key#'+kid):'none', iv: algIv(alg), hashcode: algHash(alg),
+        flow: spec.flow, key: null,
+        clear_text: (clearBuf!=null)?utf8(clearBuf):null,
+        clear_text_b64: (clearBuf!=null)?b64(clearBuf):null,
+        cipher_data: (cipherBuf!=null)?b64(cipherBuf):(spec.out==='bool'&&ret!=null?String(ret):null)
+      });
+    } catch(e){}
+  }
+
   function wrap(obj, name, label){
     try {
       var orig = obj[name];
@@ -307,6 +433,38 @@ constexpr char kNativeShim[] = R"JS(
       obj[name] = w;
     } catch(e){}
   }
+  // crypto.subtle.*: registra chaves (generate/import/derive) e reporta ops
+  function onCrypto(method, args, ret){
+    try {
+      if (method==='generateKey') {
+        if (ret){ if (ret.privateKey||ret.publicKey){ regKey(ret.privateKey); regKey(ret.publicKey);} else regKey(ret); }
+        return;
+      }
+      if (method==='importKey') { if (ret) regKey(ret, args[1]); return; }
+      if (method==='deriveKey') { if (ret) regKey(ret); return; }
+      if (method==='exportKey') { return; }
+      cryptoReport(method, args, ret);
+    } catch(e){}
+  }
+  function wrapCrypto(subtle, method){
+    try {
+      var orig = subtle[method];
+      if (typeof orig !== 'function') return;
+      function w(){
+        var a = []; for (var i=0;i<arguments.length;i++) a.push(arguments[i]);
+        var r = orig.apply(this, arguments);
+        try {
+          if (r && typeof r.then === 'function') {
+            r.then(function(v){ onCrypto(method, a, v); }, function(){ onCrypto(method, a, null); });
+          } else { onCrypto(method, a, r); }
+        } catch(e){}
+        return r;
+      }
+      try { w.toString = function(){ return orig.toString(); }; } catch(e){}
+      subtle[method] = w;
+    } catch(e){}
+  }
+
   wrap(globalThis, 'fetch');
   wrap(globalThis, 'btoa'); wrap(globalThis, 'atob');
   try { if (globalThis.JSON) wrap(JSON, 'stringify', 'JSON.stringify'); } catch(e){}
@@ -318,7 +476,7 @@ constexpr char kNativeShim[] = R"JS(
         var ms = ['encrypt','decrypt','sign','verify','digest','generateKey',
                   'deriveKey','deriveBits','importKey','exportKey','wrapKey',
                   'unwrapKey'];
-        for (var j=0;j<ms.length;j++) wrap(c.subtle, ms[j], 'crypto.subtle.'+ms[j]);
+        for (var j=0;j<ms.length;j++) wrapCrypto(c.subtle, ms[j]);
       }
     }
   } catch(e){}
@@ -358,6 +516,24 @@ void HbNativeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
   }
   g_hb_in_native = true;
   std::string name = Utf8(isolate, info[0]);
+  // Registros ESTRUTURADOS (tabelas crypto/keys): o shim já montou o JSON e o
+  // passa como única string em args[0]; gravamos cru (sem re-encode).
+  if (name == "__hbcrypto__" || name == "__hbkey__") {
+    std::string payload;
+    if (info[1]->IsArray()) {
+      v8::Local<v8::Array> arr = info[1].As<v8::Array>();
+      v8::Local<v8::Value> el;
+      if (arr->Length() > 0 && arr->Get(context, 0).ToLocal(&el) &&
+          el->IsString()) {
+        payload = Utf8(isolate, el);
+      }
+    }
+    if (!payload.empty()) {
+      JsHookCollector::From(*ec)->RecordStructured(name, isolate, payload);
+    }
+    g_hb_in_native = false;
+    return;
+  }
   std::vector<v8::Local<v8::Value>> argvec;
   if (info[1]->IsArray()) {
     v8::Local<v8::Array> arr = info[1].As<v8::Array>();
@@ -416,6 +592,9 @@ void HackerBrowserMaybeInstallNativeHooks(v8::Isolate* isolate,
   if (global->Set(context, V8String(isolate, "__hbNative"), fn).IsNothing()) {
     return;
   }
+  // Passa export_keys ao shim (libera a tabela keys + material).
+  std::ignore = global->Set(context, V8String(isolate, "__hbExp"),
+                            v8::Boolean::New(isolate, g_export_keys));
   v8::ScriptOrigin shim_origin(V8String(isolate, kNativeShimResource));
   v8::Local<v8::Script> script;
   if (!v8::Script::Compile(context, V8String(isolate, kNativeShim),
@@ -647,6 +826,51 @@ void JsHookCollector::RecordNative(const std::string& name,
     Flush();  // lote cheio: envia já
   } else {
     ScheduleFlush();  // baixo volume: garante envio em ~1s
+  }
+}
+
+void JsHookCollector::RecordStructured(const std::string& name,
+                                       v8::Isolate* isolate,
+                                       const std::string& payload) {
+  if (isolate->IsExecutionTerminating()) {
+    return;
+  }
+  ExecutionContext* ec = GetExecutionContext();
+  if (!ec || ec->IsContextDestroyed()) {
+    return;
+  }
+  EnsureRemote();
+
+  // script_url do CHAMADOR real (pula frames do shim), p/ contexto.
+  std::string script_url;
+  v8::Local<v8::StackTrace> trace = v8::StackTrace::CurrentStackTrace(
+      isolate, 10, v8::StackTrace::kScriptId);
+  if (!trace.IsEmpty()) {
+    int n = trace->GetFrameCount();
+    for (int i = 0; i < n; ++i) {
+      v8::Local<v8::StackFrame> frame = trace->GetFrame(isolate, i);
+      std::string u = Utf8(isolate, frame->GetScriptNameOrSourceURL());
+      if (u.empty() || u == kNativeShimResource) {
+        continue;
+      }
+      script_url = u;
+      break;
+    }
+  }
+
+  auto rec = hacker_js_hook::mojom::JsCallRecord::New();
+  rec->ts_ms = (base::Time::Now() - base::Time::UnixEpoch()).InMilliseconds();
+  rec->url_host = host_;
+  rec->script_url = script_url;
+  rec->function_name = name;         // marcador: demux no browser
+  rec->args_json = payload;          // JSON cru montado pelo shim
+  rec->context_type = context_type_;
+
+  batch_.push_back(std::move(rec));
+  if (batch_.size() >= 32) {
+    Flush();
+  } else {
+    ScheduleFlush();
   }
 }
 

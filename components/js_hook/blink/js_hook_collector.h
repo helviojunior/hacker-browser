@@ -69,6 +69,13 @@ class JsHookCollector final : public GarbageCollected<JsHookCollector>,
                     bool has_ret,
                     v8::Local<v8::Value> ret);
 
+  // Grava um registro ESTRUTURADO já serializado em JSON pelo shim (tabelas
+  // crypto/keys). `name` é o marcador ("__hbcrypto__"/"__hbkey__"); `payload` é
+  // o JSON cru — vai direto em args_json (o browser faz o demux e o parse).
+  void RecordStructured(const std::string& name,
+                        v8::Isolate* isolate,
+                        const std::string& payload);
+
   void Trace(Visitor*) const override;
 
   // ExecutionContextLifecycleObserver:

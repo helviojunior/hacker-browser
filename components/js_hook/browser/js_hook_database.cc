@@ -1,11 +1,15 @@
 // Ver js_hook_database.h (#0009). API do //sql conforme Chromium 159.
 #include "components/hacker_js_hook/browser/js_hook_database.h"
 
+#include <optional>
+#include <string>
 #include <tuple>
 #include <utility>
 
 #include "base/files/file_util.h"
+#include "base/json/json_reader.h"
 #include "base/logging.h"
+#include "base/values.h"
 #include "sql/meta_table.h"
 #include "sql/recovery.h"
 #include "sql/statement.h"
@@ -19,6 +23,26 @@ namespace {
 constexpr char kDatabaseTag[] = "HackerJsHook";
 constexpr int kCurrentVersion = 1;
 constexpr int kCompatibleVersion = 1;
+
+// Liga uma coluna a um campo do dict (NULL se ausente/tipo errado).
+void BindOptString(sql::Statement& s, int col, const base::DictValue& d,
+                   const char* key) {
+  const std::string* v = d.FindString(key);
+  if (v) {
+    s.BindString(col, *v);
+  } else {
+    s.BindNull(col);
+  }
+}
+void BindOptInt(sql::Statement& s, int col, const base::DictValue& d,
+                const char* key) {
+  std::optional<int> v = d.FindInt(key);
+  if (v) {
+    s.BindInt(col, *v);
+  } else {
+    s.BindNull(col);
+  }
+}
 }  // namespace
 
 JsHookDatabase::JsHookDatabase(base::FilePath db_path)
@@ -92,6 +116,52 @@ bool JsHookDatabase::InitSchema() {
       !db_.Execute("CREATE INDEX IF NOT EXISTS idx_calls_ts ON calls(ts)")) {
     return false;
   }
+
+  // Tabela crypto (#0009): uma linha por operação de cripto. `flow` é o sentido
+  // (enc/dec/sign/verify/digest/derive/wrap/unwrap). id_handshake = id da chave
+  // (correlaciona com keys.id). url_host/script_url/ts são contexto adicional.
+  static constexpr char kCreateCrypto[] =
+      "CREATE TABLE IF NOT EXISTS crypto("
+      "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+      "  id_handshake INTEGER NOT NULL,"
+      "  algorithm TEXT NOT NULL,"
+      "  init_key TEXT NOT NULL,"
+      "  iv TEXT NULL,"
+      "  hashcode TEXT NULL,"
+      "  flow TEXT NULL,"
+      "  key TEXT NULL,"
+      "  clear_text TEXT NULL,"
+      "  clear_text_b64 TEXT NULL,"
+      "  cipher_data TEXT NULL,"
+      "  status TEXT NULL DEFAULT ('open'),"
+      "  created_date datetime not null DEFAULT (datetime('now','localtime')),"
+      "  url_host TEXT, script_url TEXT, ts INTEGER)";
+  // Tabela keys (#0009): material/metadados de chave (só com Export Key material
+  // ligado). id = id da chave (= crypto.id_handshake). has_private_key: 1 se a
+  // chave contém segredo (private/secret).
+  static constexpr char kCreateKeys[] =
+      "CREATE TABLE IF NOT EXISTS keys("
+      "  id INTEGER PRIMARY KEY,"
+      "  key_type TEXT,"
+      "  key_class TEXT,"
+      "  algorithm TEXT,"
+      "  has_private_key INTEGER,"
+      "  extractable INTEGER,"
+      "  usages TEXT,"
+      "  key_size INTEGER,"
+      "  curve TEXT,"
+      "  hash TEXT,"
+      "  jwk TEXT,"
+      "  raw_b64 TEXT,"
+      "  url_host TEXT, script_url TEXT,"
+      "  created_date datetime not null DEFAULT (datetime('now','localtime')))";
+  if (!db_.Execute(kCreateCrypto) || !db_.Execute(kCreateKeys)) {
+    return false;
+  }
+  if (!db_.Execute("CREATE INDEX IF NOT EXISTS idx_crypto_hs ON "
+                   "crypto(id_handshake)")) {
+    return false;
+  }
   return transaction.Commit();
 }
 
@@ -119,6 +189,87 @@ void JsHookDatabase::InsertBatch(std::vector<mojom::JsCallRecordPtr> batch) {
     stmt.BindString(7, rec->return_json);
     stmt.BindString(8, rec->context_type);
     stmt.Run();  // best-effort; um registro ruim não derruba o lote
+  }
+  std::ignore = transaction.Commit();
+}
+
+void JsHookDatabase::InsertCrypto(std::vector<mojom::JsCallRecordPtr> rows) {
+  if (rows.empty() || !EnsureOpen()) {
+    return;
+  }
+  sql::Transaction transaction(&db_);
+  if (!transaction.Begin()) {
+    return;
+  }
+  static constexpr char kSql[] =
+      "INSERT INTO crypto(id_handshake,algorithm,init_key,iv,hashcode,flow,key,"
+      "clear_text,clear_text_b64,cipher_data,url_host,script_url,ts) "
+      "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)";
+  for (const mojom::JsCallRecordPtr& rec : rows) {
+    std::optional<base::DictValue> parsed =
+        base::JSONReader::ReadDict(rec->args_json, base::JSON_PARSE_RFC);
+    if (!parsed) {
+      continue;
+    }
+    const base::DictValue& d = *parsed;
+    sql::Statement s(db_.GetCachedStatement(SQL_FROM_HERE, kSql));
+    s.BindInt64(0, d.FindInt("id_handshake").value_or(0));
+    const std::string* alg = d.FindString("algorithm");
+    s.BindString(1, alg ? *alg : std::string());        // NOT NULL
+    const std::string* ik = d.FindString("init_key");
+    s.BindString(2, ik ? *ik : std::string("none"));    // NOT NULL
+    BindOptString(s, 3, d, "iv");
+    BindOptString(s, 4, d, "hashcode");
+    BindOptString(s, 5, d, "flow");
+    BindOptString(s, 6, d, "key");
+    BindOptString(s, 7, d, "clear_text");
+    BindOptString(s, 8, d, "clear_text_b64");
+    BindOptString(s, 9, d, "cipher_data");
+    s.BindString(10, rec->url_host);
+    s.BindString(11, rec->script_url);
+    s.BindInt64(12, rec->ts_ms);
+    s.Run();  // best-effort
+  }
+  std::ignore = transaction.Commit();
+}
+
+void JsHookDatabase::InsertKeys(std::vector<mojom::JsCallRecordPtr> rows) {
+  if (rows.empty() || !EnsureOpen()) {
+    return;
+  }
+  sql::Transaction transaction(&db_);
+  if (!transaction.Begin()) {
+    return;
+  }
+  // OR REPLACE: um re-report da mesma chave (ex.: material chega depois via
+  // export async) atualiza a linha.
+  static constexpr char kSql[] =
+      "INSERT OR REPLACE INTO keys(id,key_type,key_class,algorithm,"
+      "has_private_key,extractable,usages,key_size,curve,hash,jwk,raw_b64,"
+      "url_host,script_url) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+  for (const mojom::JsCallRecordPtr& rec : rows) {
+    std::optional<base::DictValue> parsed =
+        base::JSONReader::ReadDict(rec->args_json, base::JSON_PARSE_RFC);
+    if (!parsed) {
+      continue;
+    }
+    const base::DictValue& d = *parsed;
+    sql::Statement s(db_.GetCachedStatement(SQL_FROM_HERE, kSql));
+    s.BindInt64(0, d.FindInt("id").value_or(0));
+    BindOptString(s, 1, d, "key_type");
+    BindOptString(s, 2, d, "key_class");
+    BindOptString(s, 3, d, "algorithm");
+    BindOptInt(s, 4, d, "has_private_key");
+    BindOptInt(s, 5, d, "extractable");
+    BindOptString(s, 6, d, "usages");
+    BindOptInt(s, 7, d, "key_size");
+    BindOptString(s, 8, d, "curve");
+    BindOptString(s, 9, d, "hash");
+    BindOptString(s, 10, d, "jwk");
+    BindOptString(s, 11, d, "raw_b64");
+    s.BindString(12, rec->url_host);
+    s.BindString(13, rec->script_url);
+    s.Run();  // best-effort
   }
   std::ignore = transaction.Commit();
 }
