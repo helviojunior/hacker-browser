@@ -27,6 +27,16 @@ class ExecutionContext;
 // V8Initializer::InitializeV8Common — idempotente.
 void InstallHackerBrowserJsHook();
 
+// Hook de FUNÇÕES NATIVAS (#0009): injeta, no contexto do mundo principal, um
+// shim JS (antes dos scripts da página) que envolve fetch, crypto.getRandomValues,
+// btoa/atob, JSON.stringify, crypto.subtle.* e XHR, capturando args+retorno via
+// um binding nativo. Independente do hook de bytecode (funciona com "Monitor
+// JavaScript calls" desligado). No-op se a flag --hacker-js-hook-native não
+// estiver presente ou o host não casar a allowlist. Chamado de
+// LocalWindowProxy::Initialize (mundo principal).
+void HackerBrowserMaybeInstallNativeHooks(v8::Isolate* isolate,
+                                          v8::Local<v8::Context> context);
+
 class JsHookCollector final : public GarbageCollected<JsHookCollector>,
                               public Supplement<ExecutionContext>,
                               public ExecutionContextLifecycleObserver {
@@ -46,6 +56,15 @@ class JsHookCollector final : public GarbageCollected<JsHookCollector>,
               v8::Local<v8::Value> value,
               v8::Local<v8::Value>* argv,
               int argc);
+
+  // Grava uma chamada de FUNÇÃO NATIVA (hook via shim JS). `name` é o nome
+  // nativo (ex.: "fetch", "crypto.subtle.encrypt"); o script_url é o do
+  // CHAMADOR da página (pulando os frames do shim).
+  void RecordNative(const std::string& name,
+                    bool is_return,
+                    v8::Isolate* isolate,
+                    v8::Local<v8::Value>* argv,
+                    int argc);
 
   void Trace(Visitor*) const override;
 

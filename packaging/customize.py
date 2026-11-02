@@ -117,11 +117,14 @@ BINDINGS_GNI = (SRC / 'third_party' / 'blink' / 'renderer' / 'bindings'
                 / 'bindings.gni')
 BINDINGS_V8_BUILD = BLINK_V8_DIR / 'BUILD.gn'
 V8_INITIALIZER = BLINK_V8_DIR / 'v8_initializer.cc'
+LOCAL_WINDOW_PROXY = BLINK_V8_DIR / 'local_window_proxy.cc'
 CHROME_CBC = SRC / 'chrome' / 'browser' / 'chrome_content_browser_client.cc'
 JS_HOOK_CFG_MB = '// >>> HACKER_BROWSER_JS_HOOK_CFG (docs/CUSTOM.md #0009)'
 JS_HOOK_CFG_ME = '// <<< HACKER_BROWSER_JS_HOOK_CFG'
 JS_HOOK_INIT_MB = '// >>> HACKER_BROWSER_JS_HOOK_INIT (docs/CUSTOM.md #0009)'
 JS_HOOK_INIT_ME = '// <<< HACKER_BROWSER_JS_HOOK_INIT'
+JS_HOOK_NATIVE_MB = '// >>> HACKER_BROWSER_JS_HOOK_NATIVE (docs/CUSTOM.md #0009)'
+JS_HOOK_NATIVE_ME = '// <<< HACKER_BROWSER_JS_HOOK_NATIVE'
 
 # #0009 estágio 1b — página chrome://settings/hook
 SETTINGS_DIR = SRC / 'chrome' / 'browser' / 'resources' / 'settings'
@@ -465,6 +468,7 @@ def customize_ignore_cert_errors() -> int:
         BAD_FLAGS.write_text(new_bf, encoding='utf-8')
         changes += 1
     return changes
+
 
 
 # -- #0005: ignorar HSTS -----------------------------------------------------
@@ -845,7 +849,13 @@ def _js_hook_content_workers() -> int:
 def _js_hook_cfg_block() -> str:
     return (
         f'  {JS_HOOK_CFG_MB}\n'
-        '  if (prefs->GetBoolean(hacker_js_hook::prefs::kEnabled)) {\n'
+        '  const bool hb_mon = prefs->GetBoolean(hacker_js_hook::prefs::kEnabled);\n'
+        '  const bool hb_native =\n'
+        '      prefs->GetBoolean(hacker_js_hook::prefs::kNativeHooks);\n'
+        '  // Config COMPARTILHADA (allowlist/export-keys/exclusões) vale para os\n'
+        '  // dois hooks; empurramos se QUALQUER um estiver ligado. O hook nativo\n'
+        '  // (shim JS) é INDEPENDENTE do monitor de bytecode.\n'
+        '  if (hb_mon || hb_native) {\n'
         '    std::vector<std::string> hb_pats;\n'
         '    for (const base::Value& hb_v :\n'
         '         prefs->GetList(hacker_js_hook::prefs::kMonitoredUrls)) {\n'
@@ -877,6 +887,11 @@ def _js_hook_cfg_block() -> str:
         '          hacker_js_hook::switches::kJsHookExcludeScripts,\n'
         '          base::JoinString(hb_excl_scripts, ","));\n'
         '    }\n'
+        '  }\n'
+        '  if (hb_native) {\n'
+        '    command_line->AppendSwitch(hacker_js_hook::switches::kJsHookNative);\n'
+        '  }\n'
+        '  if (hb_mon) {\n'
         '    // Liga a emissão no V8 sem sobrescrever um --js-flags já presente.\n'
         '    std::string hb_js =\n'
         '        command_line->GetSwitchValueASCII(blink::switches::kJavaScriptFlags);\n'
@@ -945,6 +960,31 @@ def _js_hook_collector() -> int:
             f'  {JS_HOOK_INIT_ME}\n', 1)
     if vi != orig_vi:
         V8_INITIALIZER.write_text(vi, encoding='utf-8')
+        changes += 1
+
+    # (d2) local_window_proxy.cc: instala o hook de funções NATIVAS no contexto
+    #      do mundo principal (document-start), INDEPENDENTE do bytecode.
+    lwp = LOCAL_WINDOW_PROXY.read_text(encoding='utf-8')
+    orig_lwp = lwp
+    lwp = _ensure_include(
+        lwp,
+        '#include "third_party/blink/renderer/bindings/core/v8/js_hook_collector.h"',
+        LOCAL_WINDOW_PROXY)
+    # Idempotente E ATUALIZÁVEL: remove um bloco nosso anterior (incl. indent) e
+    # re-injeta o atual (senão uma mudança na chamada não entra em rebuilds).
+    lwp = re.sub(r'[ \t]*' + re.escape(JS_HOOK_NATIVE_MB) + r'.*?' +
+                 re.escape(JS_HOOK_NATIVE_ME) + r'\n', '', lwp, flags=re.DOTALL)
+    anchor = '    probe::DidCreateMainWorldContext(GetFrame());\n'
+    if anchor not in lwp:
+        raise CustomizeError(
+            f'{LOCAL_WINDOW_PROXY}: âncora DidCreateMainWorldContext não encontrada')
+    lwp = lwp.replace(
+        anchor,
+        anchor + f'    {JS_HOOK_NATIVE_MB}\n'
+        '    HackerBrowserMaybeInstallNativeHooks(GetIsolate(), context);\n'
+        f'    {JS_HOOK_NATIVE_ME}\n', 1)
+    if lwp != orig_lwp:
+        LOCAL_WINDOW_PROXY.write_text(lwp, encoding='utf-8')
         changes += 1
 
     # (e) chrome_content_browser_client.cc: propaga a config p/ os renderers.
@@ -1126,6 +1166,13 @@ _HOOK_STRINGS_DEF = """void AddHookStrings(content::WebUIDataSource* html_source
       "hookEnabledSubLabel",
       u"Record every JS function call from the URLs below to a local SQLite "
       u"database (~/hacker-js-hook.sqlite).");
+  html_source->AddString("hookNativeLabel", u"Enable native function hooks");
+  html_source->AddString(
+      "hookNativeSubLabel",
+      u"Also hook native browser functions (fetch, XHR, crypto.getRandomValues, "
+      u"crypto.subtle.*, btoa/atob, JSON.stringify) via a JS shim injected at "
+      u"document start. Works even when the JS-call monitor above is off. "
+      u"Captures the request payloads and crypto the bytecode hook cannot see.");
   html_source->AddString("hookUrlsLabel", u"Monitored URL patterns");
   html_source->AddString(
       "hookUrlsSubLabel",
@@ -1250,6 +1297,8 @@ def _js_hook_settings() -> int:
         '      settings_api::PrefType::kList;\n'
         '  (*s_allowlist)[hacker_js_hook::prefs::kExcludedScripts] =\n'
         '      settings_api::PrefType::kList;\n'
+        '  (*s_allowlist)[hacker_js_hook::prefs::kNativeHooks] =\n'
+        '      settings_api::PrefType::kBoolean;\n'
         '  (*s_allowlist)[hacker_js_hook::prefs::kExportKeys] =\n'
         '      settings_api::PrefType::kBoolean;\n'
         f'  {JS_HOOK_PREFS_ME}\n')

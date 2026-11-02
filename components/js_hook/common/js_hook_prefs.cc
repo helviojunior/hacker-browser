@@ -56,7 +56,14 @@ constexpr const char* kDefaultExcludedClasses[] = {
 // chrome://settings/hook.
 constexpr const char* kDefaultExcludedScripts[] = {
     // Framework em arquivos separados (não o bundle principal do app).
-    "*/polyfills*.js", "*/node_modules_*", "*src_bootstrap*",
+    // ATENÇÃO: NÃO excluir node_modules em bloco — libs de CRIPTO (tweetnacl,
+    // @noble, forge, crypto-js, jsencrypt, ...) vivem em node_modules e são
+    // exatamente o que interessa num teste de segurança. Excluímos só os chunks
+    // dos frameworks de RUÍDO, mantendo as demais libs visíveis.
+    "*/polyfills*.js", "*src_bootstrap*",
+    "*node_modules_angular*", "*node_modules_rxjs*", "*node_modules_ngrx*",
+    "*node_modules_apollo*", "*node_modules_zone*", "*node_modules_material*",
+    "*node_modules_cdk*",
     // Analytics / telemetria / RUM de terceiros.
     "*ruxitagentjs*",           // Dynatrace
     "*googletagmanager.com/*",  // Google Tag Manager
@@ -73,6 +80,7 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
   // usuário escolher alvos em chrome://settings/hook.
   registry->RegisterBooleanPref(kEnabled, false);
   registry->RegisterListPref(kMonitoredUrls);
+  registry->RegisterBooleanPref(kNativeHooks, false);
   registry->RegisterBooleanPref(kExportKeys, false);
 
   base::ListValue excluded;

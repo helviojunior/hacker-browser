@@ -25,6 +25,11 @@ inline constexpr char kJsHookExclude[] = "hacker-js-hook-exclude";
 // Empurrado pelo browser a partir da pref kExcludedScripts.
 inline constexpr char kJsHookExcludeScripts[] = "hacker-js-hook-exclude-scripts";
 
+// Liga o hook de FUNÇÕES NATIVAS (shim JS: fetch, crypto.getRandomValues,
+// btoa/atob, JSON.stringify, crypto.subtle.*, XHR). Independente do hook de
+// bytecode. Empurrado pelo browser a partir da pref kNativeHooks.
+inline constexpr char kJsHookNative[] = "hacker-js-hook-native";
+
 }  // namespace hacker_js_hook::switches
 
 #endif  // COMPONENTS_HACKER_JS_HOOK_COMMON_JS_HOOK_SWITCHES_H_

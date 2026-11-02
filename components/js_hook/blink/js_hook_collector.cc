@@ -1,6 +1,7 @@
 // Ver js_hook_collector.h (#0009).
 #include "third_party/blink/renderer/bindings/core/v8/js_hook_collector.h"
 
+#include <tuple>
 #include <utility>
 
 #include "base/command_line.h"
@@ -16,14 +17,20 @@
 #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
 #include "third_party/blink/public/platform/task_type.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+#include "third_party/blink/renderer/platform/bindings/v8_binding.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+#include "v8/include/v8-container.h"
 #include "v8/include/v8-context.h"
 #include "v8/include/v8-debug.h"
+#include "v8/include/v8-exception.h"
+#include "v8/include/v8-function.h"
+#include "v8/include/v8-function-callback.h"
 #include "v8/include/v8-hackerbrowser.h"
 #include "v8/include/v8-isolate.h"
 #include "v8/include/v8-local-handle.h"
 #include "v8/include/v8-object.h"
 #include "v8/include/v8-primitive.h"
+#include "v8/include/v8-script.h"
 
 namespace blink {
 
@@ -36,6 +43,11 @@ bool g_export_keys = false;
 std::vector<std::string>* g_allow = nullptr;
 std::vector<std::string>* g_exclude = nullptr;  // exclusion-list (#0009)
 std::vector<std::string>* g_exclude_scripts = nullptr;  // por script_url (#0009)
+bool g_native_hooks = false;  // hook de funções nativas (shim JS) (#0009)
+
+// Nome de recurso sintético do shim nativo: usamos p/ pular os frames do shim
+// ao achar o script_url do CHAMADOR real da página.
+constexpr char kNativeShimResource[] = "hacker-browser://native-shim";
 
 void LoadConfig() {
   if (g_config_loaded) {
@@ -66,6 +78,7 @@ void LoadConfig() {
                                          base::SPLIT_WANT_NONEMPTY)) {
     g_exclude_scripts->push_back(p);
   }
+  g_native_hooks = cl->HasSwitch(hacker_js_hook::switches::kJsHookNative);
 }
 
 // true => a chamada veio de um script cuja URL casa a exclusion-list de
@@ -189,10 +202,156 @@ void TraceCallback(v8::Isolate* isolate,
   JsHookCollector::From(*ec)->Record(is_return, isolate, value, argv, argc);
 }
 
+// ----- Hook de funções NATIVAS (shim JS + binding) (#0009) -----------------
+
+// Guarda de reentrância do binding nativo (o encoder não roda JS — tem
+// DisallowJavascriptExecutionScope — mas mantemos por segurança).
+thread_local bool g_hb_in_native = false;
+
+// Shim injetado no mundo principal ANTES dos scripts da página: envolve as
+// funções nativas e reporta args+retorno via __hbNative (que some logo após
+// ser capturado). Erros são sempre engolidos (nunca quebra a página).
+constexpr char kNativeShim[] = R"JS(
+(function(){
+  'use strict';
+  var N = globalThis.__hbNative;
+  try { delete globalThis.__hbNative; } catch(e){}
+  if (typeof N !== 'function' || globalThis.__hbN_) return;
+  try { Object.defineProperty(globalThis, '__hbN_', {value: 1}); }
+  catch(e){ try { globalThis.__hbN_ = 1; } catch(e2){} }
+  function rep(name, isRet, arr){ try { N(name, isRet, arr); } catch(e){} }
+  function wrap(obj, name, label){
+    try {
+      var orig = obj[name];
+      if (typeof orig !== 'function') return;
+      var lab = label || name;
+      function w(){
+        var a = []; for (var i=0;i<arguments.length;i++) a.push(arguments[i]);
+        rep(lab, false, a);
+        var r = orig.apply(this, arguments);
+        try {
+          if (r && typeof r.then === 'function') {
+            r.then(function(v){ rep(lab, true, [v]); }, function(){});
+          } else { rep(lab, true, [r]); }
+        } catch(e){}
+        return r;
+      }
+      try { Object.defineProperty(w, 'name',
+            {value: orig.name, configurable: true}); } catch(e){}
+      try { w.toString = function(){ return orig.toString(); }; } catch(e){}
+      obj[name] = w;
+    } catch(e){}
+  }
+  wrap(globalThis, 'fetch');
+  wrap(globalThis, 'btoa'); wrap(globalThis, 'atob');
+  try { if (globalThis.JSON) wrap(JSON, 'stringify', 'JSON.stringify'); } catch(e){}
+  try {
+    var c = globalThis.crypto;
+    if (c) {
+      wrap(c, 'getRandomValues', 'crypto.getRandomValues');
+      if (c.subtle) {
+        var ms = ['encrypt','decrypt','sign','verify','digest','generateKey',
+                  'deriveKey','deriveBits','importKey','exportKey','wrapKey',
+                  'unwrapKey'];
+        for (var j=0;j<ms.length;j++) wrap(c.subtle, ms[j], 'crypto.subtle.'+ms[j]);
+      }
+    }
+  } catch(e){}
+  try {
+    var X = globalThis.XMLHttpRequest;
+    if (X && X.prototype) {
+      wrap(X.prototype, 'open', 'XHR.open');
+      wrap(X.prototype, 'send', 'XHR.send');
+      wrap(X.prototype, 'setRequestHeader', 'XHR.setRequestHeader');
+    }
+  } catch(e){}
+})();
+)JS";
+
+// Binding __hbNative(name:string, isReturn:bool, args:Array) -> grava.
+void HbNativeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  v8::Isolate* isolate = info.GetIsolate();
+  if (isolate->IsExecutionTerminating() || g_hb_in_native) {
+    return;
+  }
+  if (info.Length() < 3 || !info[0]->IsString() || !info[1]->IsBoolean()) {
+    return;
+  }
+  v8::HandleScope scope(isolate);
+  v8::Local<v8::Context> context = isolate->GetCurrentContext();
+  if (context.IsEmpty()) {
+    return;
+  }
+  ExecutionContext* ec = ExecutionContext::From(context);
+  if (!ec || ec->IsContextDestroyed()) {
+    return;
+  }
+  const SecurityOrigin* origin = ec->GetSecurityOrigin();
+  if (!origin || !HostAllowed(origin->Host().Utf8())) {
+    return;
+  }
+  g_hb_in_native = true;
+  std::string name = Utf8(isolate, info[0]);
+  bool is_return = info[1].As<v8::Boolean>()->Value();
+  std::vector<v8::Local<v8::Value>> argvec;
+  if (info[2]->IsArray()) {
+    v8::Local<v8::Array> arr = info[2].As<v8::Array>();
+    uint32_t n = arr->Length();
+    for (uint32_t i = 0; i < n; ++i) {
+      v8::Local<v8::Value> el;
+      if (arr->Get(context, i).ToLocal(&el)) {
+        argvec.push_back(el);
+      }
+    }
+  }
+  JsHookCollector::From(*ec)->RecordNative(
+      name, is_return, isolate,
+      argvec.empty() ? nullptr : argvec.data(),
+      static_cast<int>(argvec.size()));
+  g_hb_in_native = false;
+}
+
 }  // namespace
 
 void InstallHackerBrowserJsHook() {
   v8::SetHackerBrowserTraceCallback(&TraceCallback);
+}
+
+void HackerBrowserMaybeInstallNativeHooks(v8::Isolate* isolate,
+                                          v8::Local<v8::Context> context) {
+  LoadConfig();
+  if (!g_native_hooks || !isolate || context.IsEmpty() ||
+      isolate->IsExecutionTerminating()) {
+    return;
+  }
+  v8::HandleScope scope(isolate);
+  v8::Context::Scope context_scope(context);
+  ExecutionContext* ec = ExecutionContext::From(context);
+  if (!ec || ec->IsContextDestroyed()) {
+    return;
+  }
+  const SecurityOrigin* origin = ec->GetSecurityOrigin();
+  std::string hb_host = origin ? origin->Host().Utf8() : std::string();
+  if (!HostAllowed(hb_host)) {
+    return;
+  }
+  v8::TryCatch try_catch(isolate);
+  v8::Local<v8::Object> global = context->Global();
+  v8::Local<v8::Function> fn;
+  if (!v8::Function::New(context, HbNativeCallback).ToLocal(&fn)) {
+    return;
+  }
+  if (global->Set(context, V8String(isolate, "__hbNative"), fn).IsNothing()) {
+    return;
+  }
+  v8::ScriptOrigin shim_origin(V8String(isolate, kNativeShimResource));
+  v8::Local<v8::Script> script;
+  if (!v8::Script::Compile(context, V8String(isolate, kNativeShim),
+                           &shim_origin)
+           .ToLocal(&script)) {
+    return;
+  }
+  std::ignore = script->Run(context);  // erros engolidos pelo TryCatch
 }
 
 // static
@@ -303,6 +462,84 @@ void JsHookCollector::Record(bool is_return,
     std::vector<v8::Local<v8::Value>> argvec(args.begin(), args.end());
     rec->args_json =
         hacker_js_hook::EncodeArgs(isolate, context, argvec, opts);
+  }
+  rec->context_type = context_type_;
+
+  batch_.push_back(std::move(rec));
+  if (batch_.size() >= 32) {
+    Flush();
+  }
+}
+
+void JsHookCollector::RecordNative(const std::string& name,
+                                   bool is_return,
+                                   v8::Isolate* isolate,
+                                   v8::Local<v8::Value>* argv,
+                                   int argc) {
+  if (isolate->IsExecutionTerminating()) {
+    return;
+  }
+  v8::Local<v8::Context> context = isolate->GetCurrentContext();
+  if (context.IsEmpty()) {
+    return;
+  }
+  ExecutionContext* ec = GetExecutionContext();
+  if (!ec || ec->IsContextDestroyed()) {
+    return;
+  }
+  EnsureRemote();
+
+  // script_url do CHAMADOR da página: pula os frames do shim (nome sintético)
+  // e frames sem URL, achando o primeiro script real que invocou a função.
+  std::string script_url;
+  int function_line = 0;
+  v8::Local<v8::StackTrace> trace = v8::StackTrace::CurrentStackTrace(
+      isolate, 8, v8::StackTrace::kScriptId);
+  if (!trace.IsEmpty()) {
+    int n = trace->GetFrameCount();
+    for (int i = 0; i < n; ++i) {
+      v8::Local<v8::StackFrame> frame = trace->GetFrame(isolate, i);
+      std::string u = Utf8(isolate, frame->GetScriptNameOrSourceURL());
+      if (u.empty() || u == kNativeShimResource) {
+        continue;
+      }
+      script_url = u;
+      function_line = frame->GetLineNumber();
+      break;
+    }
+  }
+
+  // NÃO aplicar ScriptExcluded aqui: a função NATIVA interessa independente de
+  // qual script a chamou (num SPA, fetch/XHR saem do HttpClient/Zone.js, que
+  // estão na exclusion-list de scripts). Só respeitamos NameExcluded (p/ excluir
+  // um nome nativo específico, ex.: "JSON.stringify").
+  if (NameExcluded(name)) {
+    return;
+  }
+
+  hacker_js_hook::EncodeOptions opts;
+  opts.export_keys = g_export_keys;
+  v8::Isolate::DisallowJavascriptExecutionScope no_js(
+      isolate,
+      v8::Isolate::DisallowJavascriptExecutionScope::THROW_ON_FAILURE);
+
+  auto rec = hacker_js_hook::mojom::JsCallRecord::New();
+  rec->ts_ms = (base::Time::Now() - base::Time::UnixEpoch()).InMilliseconds();
+  rec->url_host = host_;
+  rec->script_url = script_url;
+  rec->function_name = name;
+  rec->function_line = function_line;
+  rec->stacktrace = std::string();
+  if (is_return) {
+    v8::Local<v8::Value> ret =
+        (argc > 0 && argv) ? argv[0] : v8::Local<v8::Value>();
+    rec->return_json = hacker_js_hook::EncodeValue(isolate, context, ret, opts);
+  } else {
+    // SAFETY: argv tem `argc` elementos válidos (montado pelo HbNativeCallback).
+    auto args = UNSAFE_BUFFERS(
+        base::span(argv, static_cast<size_t>(argc < 0 ? 0 : argc)));
+    std::vector<v8::Local<v8::Value>> argvec(args.begin(), args.end());
+    rec->args_json = hacker_js_hook::EncodeArgs(isolate, context, argvec, opts);
   }
   rec->context_type = context_type_;
 

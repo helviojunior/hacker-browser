@@ -28,6 +28,11 @@ inline constexpr char kExcludedClasses[] =
 inline constexpr char kExcludedScripts[] =
     "hacker_browser.js_hook.excluded_scripts";
 
+// bool — liga o hook de FUNÇÕES NATIVAS (shim JS p/ fetch, crypto.*, btoa,
+// JSON.stringify, XHR). INDEPENDENTE do kEnabled (funciona com o monitor de
+// bytecode desligado). Off por padrão.
+inline constexpr char kNativeHooks[] = "hacker_browser.js_hook.native_hooks";
+
 // bool — exporta material de CryptoKeys extraíveis (segredos!). Off por padrão.
 inline constexpr char kExportKeys[] = "hacker_browser.js_hook.export_keys";
 

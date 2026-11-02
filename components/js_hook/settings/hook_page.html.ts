@@ -19,6 +19,13 @@ export function getHtml(this: SettingsHookPageElement) {
 
   <settings-toggle-button
       class="hr"
+      pref-key="hacker_browser.js_hook.native_hooks"
+      label="$i18n{hookNativeLabel}"
+      sub-label="$i18n{hookNativeSubLabel}">
+  </settings-toggle-button>
+
+  <settings-toggle-button
+      class="hr"
       pref-key="hacker_browser.js_hook.export_keys"
       label="$i18n{hookExportKeysLabel}"
       sub-label="$i18n{hookExportKeysWarning}">
