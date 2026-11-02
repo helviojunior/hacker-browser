@@ -57,14 +57,17 @@ class JsHookCollector final : public GarbageCollected<JsHookCollector>,
               v8::Local<v8::Value>* argv,
               int argc);
 
-  // Grava uma chamada de FUNÇÃO NATIVA (hook via shim JS). `name` é o nome
-  // nativo (ex.: "fetch", "crypto.subtle.encrypt"); o script_url é o do
-  // CHAMADOR da página (pulando os frames do shim).
+  // Grava uma chamada de FUNÇÃO NATIVA (hook via shim JS) como UM único
+  // registro: args de entrada (argv/argc) + valor de retorno (ret, se has_ret;
+  // p/ async é o valor resolvido da Promise). `name` é o nome nativo (ex.:
+  // "fetch", "crypto.subtle.encrypt"); o script_url/stack são do CHAMADOR da
+  // página (pulando os frames do shim).
   void RecordNative(const std::string& name,
-                    bool is_return,
                     v8::Isolate* isolate,
                     v8::Local<v8::Value>* argv,
-                    int argc);
+                    int argc,
+                    bool has_ret,
+                    v8::Local<v8::Value> ret);
 
   void Trace(Visitor*) const override;
 

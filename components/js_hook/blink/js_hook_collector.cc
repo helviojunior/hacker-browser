@@ -8,6 +8,7 @@
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/strings/pattern.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
@@ -117,6 +118,45 @@ std::string Utf8(v8::Isolate* isolate, v8::Local<v8::Value> v) {
   return *value ? std::string(*value, value.length()) : std::string();
 }
 
+// Profundidade máxima da stack capturada por chamada (limita custo/tamanho).
+constexpr int kStackMaxFrames = 32;
+
+// Serializa uma v8::StackTrace no formato "função@url:linha:coluna", um frame
+// por linha (estilo do stack de console do SpiderMonkey/Firefox). Frames do
+// shim nativo (#0009) são pulados quando skip_shim=true, pra stack refletir só
+// o código da página (quem realmente chamou a função). Não executa JS.
+std::string FormatStackTrace(v8::Isolate* isolate,
+                             v8::Local<v8::StackTrace> trace,
+                             bool skip_shim) {
+  if (trace.IsEmpty()) {
+    return std::string();
+  }
+  std::string out;
+  const int n = trace->GetFrameCount();
+  for (int i = 0; i < n; ++i) {
+    v8::Local<v8::StackFrame> frame = trace->GetFrame(isolate, i);
+    if (frame.IsEmpty()) {
+      continue;
+    }
+    std::string url = Utf8(isolate, frame->GetScriptNameOrSourceURL());
+    if (skip_shim && url == kNativeShimResource) {
+      continue;  // frames internos do shim não interessam
+    }
+    const std::string fn = Utf8(isolate, frame->GetFunctionName());
+    if (!out.empty()) {
+      out += '\n';
+    }
+    out += fn.empty() ? "<anonymous>" : fn;
+    out += '@';
+    out += url;
+    out += ':';
+    out += base::NumberToString(frame->GetLineNumber());
+    out += ':';
+    out += base::NumberToString(frame->GetColumn());
+  }
+  return out;
+}
+
 // Nome da classe (constructor) de um objeto JS. Vazio p/ não-objetos
 // (primitivos, null, undefined). É o que a exclusion-list casa (HTMLMetaElement,
 // CSSStyleDeclaration, ...).
@@ -219,7 +259,9 @@ constexpr char kNativeShim[] = R"JS(
   if (typeof N !== 'function' || globalThis.__hbN_) return;
   try { Object.defineProperty(globalThis, '__hbN_', {value: 1}); }
   catch(e){ try { globalThis.__hbN_ = 1; } catch(e2){} }
-  function rep(name, isRet, arr){ try { N(name, isRet, arr); } catch(e){} }
+  // Um ÚNICO report por chamada: N(nome, argsArray, retArray). retArray tem 0
+  // elementos (sem retorno/erro) ou 1 (o valor de retorno; p/ async, o resolvido).
+  function rep(name, args, ret){ try { N(name, args, ret); } catch(e){} }
   function wrap(obj, name, label){
     try {
       var orig = obj[name];
@@ -227,13 +269,16 @@ constexpr char kNativeShim[] = R"JS(
       var lab = label || name;
       function w(){
         var a = []; for (var i=0;i<arguments.length;i++) a.push(arguments[i]);
-        rep(lab, false, a);
-        var r = orig.apply(this, arguments);
+        var r, ex, threw=false;
+        try { r = orig.apply(this, arguments); }
+        catch(e){ threw=true; ex=e; }
         try {
-          if (r && typeof r.then === 'function') {
-            r.then(function(v){ rep(lab, true, [v]); }, function(){});
-          } else { rep(lab, true, [r]); }
+          if (threw) { rep(lab, a, []); }
+          else if (r && typeof r.then === 'function') {
+            r.then(function(v){ rep(lab, a, [v]); }, function(){ rep(lab, a, []); });
+          } else { rep(lab, a, [r]); }
         } catch(e){}
+        if (threw) throw ex;
         return r;
       }
       try { Object.defineProperty(w, 'name',
@@ -268,13 +313,14 @@ constexpr char kNativeShim[] = R"JS(
 })();
 )JS";
 
-// Binding __hbNative(name:string, isReturn:bool, args:Array) -> grava.
+// Binding __hbNative(name:string, args:Array, ret:Array) -> grava UM registro.
+// `ret` tem 0 elementos (sem retorno/erro) ou 1 (o valor de retorno).
 void HbNativeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Isolate* isolate = info.GetIsolate();
   if (isolate->IsExecutionTerminating() || g_hb_in_native) {
     return;
   }
-  if (info.Length() < 3 || !info[0]->IsString() || !info[1]->IsBoolean()) {
+  if (info.Length() < 3 || !info[0]->IsString()) {
     return;
   }
   v8::HandleScope scope(isolate);
@@ -292,10 +338,9 @@ void HbNativeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
   }
   g_hb_in_native = true;
   std::string name = Utf8(isolate, info[0]);
-  bool is_return = info[1].As<v8::Boolean>()->Value();
   std::vector<v8::Local<v8::Value>> argvec;
-  if (info[2]->IsArray()) {
-    v8::Local<v8::Array> arr = info[2].As<v8::Array>();
+  if (info[1]->IsArray()) {
+    v8::Local<v8::Array> arr = info[1].As<v8::Array>();
     uint32_t n = arr->Length();
     for (uint32_t i = 0; i < n; ++i) {
       v8::Local<v8::Value> el;
@@ -304,10 +349,17 @@ void HbNativeCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
       }
     }
   }
+  bool has_ret = false;
+  v8::Local<v8::Value> ret;
+  if (info[2]->IsArray()) {
+    v8::Local<v8::Array> rarr = info[2].As<v8::Array>();
+    if (rarr->Length() > 0 && rarr->Get(context, 0).ToLocal(&ret)) {
+      has_ret = true;
+    }
+  }
   JsHookCollector::From(*ec)->RecordNative(
-      name, is_return, isolate,
-      argvec.empty() ? nullptr : argvec.data(),
-      static_cast<int>(argvec.size()));
+      name, isolate, argvec.empty() ? nullptr : argvec.data(),
+      static_cast<int>(argvec.size()), has_ret, ret);
   g_hb_in_native = false;
 }
 
@@ -408,12 +460,20 @@ void JsHookCollector::Record(bool is_return,
   std::string script_url, function_name;
   int function_line = 0;
   v8::Local<v8::StackTrace> trace = v8::StackTrace::CurrentStackTrace(
-      isolate, 1, v8::StackTrace::kScriptId);
+      isolate, kStackMaxFrames, v8::StackTrace::kDetailed);
   if (!trace.IsEmpty() && trace->GetFrameCount() > 0) {
     v8::Local<v8::StackFrame> frame = trace->GetFrame(isolate, 0);
     script_url = Utf8(isolate, frame->GetScriptNameOrSourceURL());
     function_name = Utf8(isolate, frame->GetFunctionName());
     function_line = frame->GetLineNumber();
+  }
+
+  // O hook de bytecode NÃO deve instrumentar o nosso próprio shim de funções
+  // nativas (#0009): senão cada wrapper do shim vira um registro duplicado
+  // (script_url=hacker-browser://native-shim) sobre a mesma chamada que o
+  // RecordNative já grava com o chamador real.
+  if (script_url == kNativeShimResource) {
+    return;
   }
 
   // Exclusion-list por SCRIPT (mais barata: descarta sem olhar args/classes).
@@ -451,7 +511,7 @@ void JsHookCollector::Record(bool is_return,
   rec->script_url = script_url;
   rec->function_name = function_name;
   rec->function_line = function_line;
-  rec->stacktrace = std::string();  // TODO(#0009): stack completo em JSON.
+  rec->stacktrace = FormatStackTrace(isolate, trace, /*skip_shim=*/false);
   if (is_return) {
     rec->return_json =
         hacker_js_hook::EncodeValue(isolate, context, value, opts);
@@ -472,10 +532,11 @@ void JsHookCollector::Record(bool is_return,
 }
 
 void JsHookCollector::RecordNative(const std::string& name,
-                                   bool is_return,
                                    v8::Isolate* isolate,
                                    v8::Local<v8::Value>* argv,
-                                   int argc) {
+                                   int argc,
+                                   bool has_ret,
+                                   v8::Local<v8::Value> ret) {
   if (isolate->IsExecutionTerminating()) {
     return;
   }
@@ -494,7 +555,7 @@ void JsHookCollector::RecordNative(const std::string& name,
   std::string script_url;
   int function_line = 0;
   v8::Local<v8::StackTrace> trace = v8::StackTrace::CurrentStackTrace(
-      isolate, 8, v8::StackTrace::kScriptId);
+      isolate, kStackMaxFrames, v8::StackTrace::kDetailed);
   if (!trace.IsEmpty()) {
     int n = trace->GetFrameCount();
     for (int i = 0; i < n; ++i) {
@@ -523,23 +584,25 @@ void JsHookCollector::RecordNative(const std::string& name,
       isolate,
       v8::Isolate::DisallowJavascriptExecutionScope::THROW_ON_FAILURE);
 
+  // UM único registro por chamada: args de ENTRADA + valor de RETORNO juntos
+  // (p/ funções async, o retorno é o valor resolvido da Promise). Facilita
+  // correlacionar o que entrou com o que saiu (ex.: texto -> btoa -> base64).
   auto rec = hacker_js_hook::mojom::JsCallRecord::New();
   rec->ts_ms = (base::Time::Now() - base::Time::UnixEpoch()).InMilliseconds();
   rec->url_host = host_;
   rec->script_url = script_url;
   rec->function_name = name;
   rec->function_line = function_line;
-  rec->stacktrace = std::string();
-  if (is_return) {
-    v8::Local<v8::Value> ret =
-        (argc > 0 && argv) ? argv[0] : v8::Local<v8::Value>();
+  // Pula os frames do shim p/ a stack refletir só o código da página (quem
+  // chamou fetch/crypto/etc.).
+  rec->stacktrace = FormatStackTrace(isolate, trace, /*skip_shim=*/true);
+  // SAFETY: argv tem `argc` elementos válidos (montado pelo HbNativeCallback).
+  auto args = UNSAFE_BUFFERS(
+      base::span(argv, static_cast<size_t>(argc < 0 ? 0 : argc)));
+  std::vector<v8::Local<v8::Value>> argvec(args.begin(), args.end());
+  rec->args_json = hacker_js_hook::EncodeArgs(isolate, context, argvec, opts);
+  if (has_ret) {
     rec->return_json = hacker_js_hook::EncodeValue(isolate, context, ret, opts);
-  } else {
-    // SAFETY: argv tem `argc` elementos válidos (montado pelo HbNativeCallback).
-    auto args = UNSAFE_BUFFERS(
-        base::span(argv, static_cast<size_t>(argc < 0 ? 0 : argc)));
-    std::vector<v8::Local<v8::Value>> argvec(args.begin(), args.end());
-    rec->args_json = hacker_js_hook::EncodeArgs(isolate, context, argvec, opts);
   }
   rec->context_type = context_type_;
 
