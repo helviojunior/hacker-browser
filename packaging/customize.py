@@ -47,6 +47,10 @@ BAD_FLAGS = SRC / 'chrome' / 'browser' / 'ui' / 'startup' / 'bad_flags_prompt.cc
 CERT_MB = '// >>> HACKER_BROWSER_IGNORE_CERT (docs/CUSTOM.md #0004)'
 CERT_ME = '// <<< HACKER_BROWSER_IGNORE_CERT'
 
+# #0012 — força --no-sandbox e --disable-gpu sempre (no startup)
+FORCE_FLAGS_MB = '// >>> HACKER_BROWSER_FORCE_FLAGS (docs/CUSTOM.md #0012)'
+FORCE_FLAGS_ME = '// <<< HACKER_BROWSER_FORCE_FLAGS'
+
 # #0005 — ignorar HSTS
 TRANSPORT_SECURITY = SRC / 'net' / 'http' / 'transport_security_state.cc'
 
@@ -469,6 +473,47 @@ def customize_ignore_cert_errors() -> int:
         changes += 1
     return changes
 
+
+# -- #0012: força --no-sandbox e --disable-gpu sempre -----------------------
+
+def customize_force_flags() -> int:
+    """#0012: força --no-sandbox e --disable-gpu em todos os processos.
+
+    Na sessão RDP/headless (e em VMs sem GPU) o sandbox do Windows impede o
+    renderer de CONTEÚDO de renderizar (tela em branco) e o hook de funções
+    nativas (#0009) nunca roda nessas páginas. Forçamos --no-sandbox e
+    --disable-gpu no startup (ChromeMainDelegate::BasicStartupComplete, o mesmo
+    ponto do #0004) p/ que o browser de teste renderize e capture de forma
+    confiável em qualquer ambiente. Idempotente (guard HasSwitch + marcador)."""
+    if not CHROME_MAIN_DELEGATE.is_file():
+        raise CustomizeError(f'não encontrado: {CHROME_MAIN_DELEGATE}')
+    text = CHROME_MAIN_DELEGATE.read_text(encoding='utf-8')
+    block = (
+        f'  {FORCE_FLAGS_MB}\n'
+        '  // Browser de teste: força --no-sandbox e --disable-gpu em todos os\n'
+        '  // processos (renderiza/captura mesmo em RDP/VM sem GPU, onde o\n'
+        '  // sandbox deixa o conteúdo em branco). Gerado por customize.py.\n'
+        '  // Literais das flags (sandbox/gpu vivem fora do DEPS de chrome/app).\n'
+        '  {\n'
+        '    constexpr char kHbNoSandbox[] = "no-sandbox";\n'
+        '    constexpr char kHbDisableGpu[] = "disable-gpu";\n'
+        '    base::CommandLine* hb_cl = base::CommandLine::ForCurrentProcess();\n'
+        '    if (!hb_cl->HasSwitch(kHbNoSandbox)) {\n'
+        '      hb_cl->AppendSwitch(kHbNoSandbox);\n'
+        '    }\n'
+        '    if (!hb_cl->HasSwitch(kHbDisableGpu)) {\n'
+        '      hb_cl->AppendSwitch(kHbDisableGpu);\n'
+        '    }\n'
+        '  }\n'
+        f'  {FORCE_FLAGS_ME}\n')
+    new = _inject_after_sig(
+        text,
+        r'std::optional<int>\s+ChromeMainDelegate::BasicStartupComplete\s*\(\s*\)\s*\{',
+        block, FORCE_FLAGS_MB, FORCE_FLAGS_ME, CHROME_MAIN_DELEGATE)
+    if new != text:
+        CHROME_MAIN_DELEGATE.write_text(new, encoding='utf-8')
+        return 1
+    return 0
 
 
 # -- #0005: ignorar HSTS -----------------------------------------------------
@@ -1552,6 +1597,7 @@ def main() -> int:
     n_pname = customize_product_name(brand)
     n_ua = customize_user_agent(ua, ua_suffix)
     n_cert = customize_ignore_cert_errors()
+    n_flags = customize_force_flags()
     n_hsts = customize_disable_hsts()
     n_ui = customize_hide_tls_ui()
     n_newtab = customize_newtab(brand, version)
@@ -1560,9 +1606,9 @@ def main() -> int:
     n_proxy = customize_proxy_extension()
     n_appc = customize_disable_appcontainer()
     print(f'==> OK — branding:{n_brand} about:{n_about} product-name:{n_pname} '
-          f'user-agent:{n_ua} cert:{n_cert} hsts:{n_hsts} ui-tls:{n_ui} '
-          f'newtab:{n_newtab} ícones:{n_icons} js-hook:{n_jshook} proxy:{n_proxy} '
-          f'appcontainer-off:{n_appc}')
+          f'user-agent:{n_ua} cert:{n_cert} force-flags:{n_flags} hsts:{n_hsts} '
+          f'ui-tls:{n_ui} newtab:{n_newtab} ícones:{n_icons} js-hook:{n_jshook} '
+          f'proxy:{n_proxy} appcontainer-off:{n_appc}')
     return 0
 
 
