@@ -623,6 +623,190 @@ constexpr char kNativeShim[] = R"JS(
       });
     } catch(e){}
   }
+  // ---- TweetNaCl (nacl.*): captura material p/ remontar a cadeia -----------
+  // Registra uma chave NaCl (secret 32B box / 64B sign) na tabela keys. Dedup
+  // por conteúdo. Material só com Export Key material (EXP). Retorna id estável.
+  var naclKeyMap = (typeof Map!=='undefined') ? new Map() : null;
+  function naclRegKey(secret, pub, cls, usages){
+    try {
+      var sb = b64(secret); if (!sb) return 0;
+      var id = naclKeyMap ? naclKeyMap.get(sb) : 0;
+      if (id) return id;
+      id = ++keySeq;
+      if (naclKeyMap) { try { naclKeyMap.set(sb, id); } catch(e){} }
+      if (EXP) {
+        var slen = (secret && (secret.length||secret.byteLength)) || 0;
+        var pb = pub ? b64(pub) : null;
+        send('__hbkey__', {
+          id:id, key_type:'secret', key_class:cls||'X25519',
+          algorithm:(cls==='Ed25519'?'Ed25519':'X25519'),
+          has_private_key:1, extractable:1, usages:usages||null,
+          key_size:slen*8, curve:(cls==='Ed25519'?'ed25519':'curve25519'),
+          hash:null,
+          // guarda a pública no jwk (JSON) p/ correlação; raw_b64 = secret.
+          jwk: pb ? ('{"nacl_public_b64":"'+pb+'"}') : null,
+          raw_b64: sb
+        });
+      }
+      return id;
+    } catch(e){ return 0; }
+  }
+  function naclEmit(kid, alg, flow, clear, clearB64, cipher, nonce, peerPub){
+    try {
+      send('__hbcrypto__', {
+        id_handshake: kid||0, algorithm: alg,
+        init_key: kid?('key#'+kid):'none',
+        iv: nonce||null, hashcode:null, flow: flow,
+        key: peerPub||null,
+        clear_text: clear||null, clear_text_b64: clearB64||null,
+        cipher_data: cipher||null
+      });
+    } catch(e){}
+  }
+  function naclKP(ret, cls){               // registra um keyPair {publicKey,secretKey}
+    try { if (ret && ret.secretKey) naclRegKey(ret.secretKey, ret.publicKey, cls,
+              (cls==='Ed25519'?'sign':'box')); } catch(e){}
+    return ret;
+  }
+  // instrumenta um objeto nacl (global UMD ou descoberto no bundle).
+  var naclHooked = (typeof WeakSet!=='undefined') ? new WeakSet() : null;
+  function hookNacl(nacl){
+    try {
+      if (!nacl || typeof nacl!=='object') return;
+      if (naclHooked){ if (naclHooked.has(nacl)) return; try{ naclHooked.add(nacl);}catch(e){} }
+      // --- nacl.sign (FOCO: captura a signing secret key Ed25519) ---
+      if (typeof nacl.sign==='function'){
+        var oSign = nacl.sign;
+        function signWrap(detached){
+          return function(msg, sk){
+            var r = (detached?oSign.detached:oSign).apply(this, arguments);
+            try {
+              var kid = naclRegKey(sk, null, 'Ed25519', 'sign');
+              var sig = detached ? r : (r && r.subarray ? r.subarray(0, 64) : r);
+              naclEmit(kid, 'Ed25519', 'sign',
+                       utf8(msg), b64(msg), b64(sig), null, null);
+            } catch(e){}
+            return r;
+          };
+        }
+        var newSign = signWrap(false);
+        // preserva sub-API (detached, keyPair, ...)
+        for (var kk in oSign){ try { newSign[kk]=oSign[kk]; } catch(e){} }
+        if (typeof oSign.detached==='function') newSign.detached = signWrap(true);
+        if (oSign.detached && typeof oSign.detached.verify==='function')
+          newSign.detached.verify = oSign.detached.verify;
+        if (oSign.keyPair){
+          var oKP = oSign.keyPair;
+          newSign.keyPair = function(){ return naclKP(oKP.apply(this, arguments),'Ed25519'); };
+          for (var k2 in oKP){ try{ newSign.keyPair[k2]=oKP[k2]; }catch(e){} }
+          if (typeof oKP.fromSeed==='function')
+            newSign.keyPair.fromSeed = function(s){ return naclKP(oKP.fromSeed.apply(this,arguments),'Ed25519'); };
+          if (typeof oKP.fromSecretKey==='function')
+            newSign.keyPair.fromSecretKey = function(s){ return naclKP(oKP.fromSecretKey.apply(this,arguments),'Ed25519'); };
+        }
+        try { nacl.sign = newSign; } catch(e){}
+      }
+      // --- nacl.box ---
+      if (typeof nacl.box==='function'){
+        var oBox = nacl.box;
+        var newBox = function(msg, nonce, theirPub, mySecret){
+          var r = oBox.apply(this, arguments);
+          try {
+            var kid = naclRegKey(mySecret, null, 'X25519', 'box');
+            naclEmit(kid, 'NaCl-box', 'enc', utf8(msg), b64(msg),
+                     b64(r), b64(nonce), b64(theirPub));
+          } catch(e){}
+          return r;
+        };
+        for (var k3 in oBox){ try{ newBox[k3]=oBox[k3]; }catch(e){} }
+        if (typeof oBox.open==='function'){
+          var oOpen=oBox.open;
+          newBox.open = function(box, nonce, theirPub, mySecret){
+            var r = oOpen.apply(this, arguments);
+            try {
+              var kid = naclRegKey(mySecret, null, 'X25519', 'box');
+              naclEmit(kid, 'NaCl-box', 'dec', utf8(r), b64(r),
+                       b64(box), b64(nonce), b64(theirPub));
+            } catch(e){}
+            return r;
+          };
+          for (var k4 in oOpen){ try{ newBox.open[k4]=oOpen[k4]; }catch(e){} }
+        }
+        if (typeof oBox.before==='function')
+          newBox.before = function(theirPub, mySecret){
+            var r=oBox.before.apply(this,arguments);
+            try { naclRegKey(r, null, 'X25519-shared', 'box'); } catch(e){}
+            return r;
+          };
+        if (oBox.keyPair){
+          var oBKP=oBox.keyPair;
+          newBox.keyPair=function(){ return naclKP(oBKP.apply(this,arguments),'X25519'); };
+          for (var k5 in oBKP){ try{ newBox.keyPair[k5]=oBKP[k5]; }catch(e){} }
+          if (typeof oBKP.fromSecretKey==='function')
+            newBox.keyPair.fromSecretKey=function(s){ return naclKP(oBKP.fromSecretKey.apply(this,arguments),'X25519'); };
+        }
+        try { nacl.box = newBox; } catch(e){}
+      }
+      // --- nacl.secretbox ---
+      if (typeof nacl.secretbox==='function'){
+        var oSb=nacl.secretbox;
+        var newSb=function(msg, nonce, key){
+          var r=oSb.apply(this,arguments);
+          try { var kid=naclRegKey(key,null,'XSalsa20','secretbox');
+            naclEmit(kid,'NaCl-secretbox','enc',utf8(msg),b64(msg),b64(r),b64(nonce),null);
+          } catch(e){}
+          return r;
+        };
+        for (var k6 in oSb){ try{ newSb[k6]=oSb[k6]; }catch(e){} }
+        if (typeof oSb.open==='function'){
+          var oSbO=oSb.open;
+          newSb.open=function(box, nonce, key){
+            var r=oSbO.apply(this,arguments);
+            try { var kid=naclRegKey(key,null,'XSalsa20','secretbox');
+              naclEmit(kid,'NaCl-secretbox','dec',utf8(r),b64(r),b64(box),b64(nonce),null);
+            } catch(e){}
+            return r;
+          };
+          for (var k7 in oSbO){ try{ newSb.open[k7]=oSbO[k7]; }catch(e){} }
+        }
+        try { nacl.secretbox=newSb; } catch(e){}
+      }
+    } catch(e){}
+  }
+  // descobre um nacl bundlado (sem global): procura por objeto com a forma
+  // {sign,box,secretbox} em globalThis e nos módulos webpack (SPA/Angular).
+  function naclShape(o){ return o && typeof o==='object'
+      && typeof o.sign==='function' && typeof o.box==='function'
+      && typeof o.secretbox==='function'; }
+  function findBundledNacl(){
+    try {
+      // 1) varredura rasa de globalThis
+      var names = Object.getOwnPropertyNames(globalThis);
+      for (var i=0;i<names.length;i++){
+        try { var v = globalThis[names[i]]; if (naclShape(v)) { hookNacl(v); } } catch(e){}
+      }
+      // 2) módulos webpack (window.webpackChunk*): injeta um módulo p/ obter o require
+      for (var j=0;j<names.length;j++){
+        var nm = names[j];
+        if (nm.indexOf('webpackChunk')!==0) continue;
+        try {
+          var chunk = globalThis[nm];
+          chunk.push([['hbnacl_'+Math.random().toString(36).slice(2)], {}, function(req){
+            try {
+              var cache = req && req.c; if (!cache) return;
+              for (var id in cache){
+                try { var ex = cache[id] && cache[id].exports;
+                  if (naclShape(ex)) hookNacl(ex);
+                  else if (ex && naclShape(ex.default)) hookNacl(ex.default);
+                } catch(e){}
+              }
+            } catch(e){}
+          }]);
+        } catch(e){}
+      }
+    } catch(e){}
+  }
+
   // observa a 1ª atribuição de um global (lib UMD carregada depois do shim).
   function watchGlobal(name, cb){
     try {
@@ -642,6 +826,15 @@ constexpr char kNativeShim[] = R"JS(
   }
   watchGlobal('JSEncrypt', hookJSEncrypt);
   watchGlobal('forge', hookForge);
+  watchGlobal('nacl', hookNacl);
+  // nacl costuma estar bundlado (sem global): varre window + módulos webpack
+  // algumas vezes, pois os chunks da SPA carregam após o shim.
+  try {
+    findBundledNacl();
+    if (typeof setTimeout==='function')
+      [300,1000,3000,8000,15000].forEach(function(d){
+        try { setTimeout(findBundledNacl, d); } catch(e){} });
+  } catch(e){}
 })();
 )JS";
 
