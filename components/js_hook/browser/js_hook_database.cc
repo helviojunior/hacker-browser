@@ -23,7 +23,15 @@ constexpr int kCompatibleVersion = 1;
 
 JsHookDatabase::JsHookDatabase(base::FilePath db_path)
     : db_path_(std::move(db_path)),
-      db_(sql::DatabaseOptions().set_wal_mode(true), kDatabaseTag) {}
+      // locking NÃO-exclusivo + WAL: permite que OUTROS processos (ex.: um
+      // visualizador de SQLite) abram e LEIAM o .sqlite simultaneamente
+      // enquanto o browser grava. Em WAL há 1 escritor + N leitores entre
+      // processos; leitores não bloqueiam a escrita. (O default do Chromium é
+      // exclusive_locking=true, que travaria o arquivo p/ outros processos.)
+      db_(sql::DatabaseOptions()
+              .set_wal_mode(true)
+              .set_exclusive_locking(false),
+          kDatabaseTag) {}
 
 JsHookDatabase::~JsHookDatabase() = default;
 
