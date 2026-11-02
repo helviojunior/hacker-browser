@@ -516,6 +516,33 @@ def customize_force_flags() -> int:
     return 0
 
 
+def customize_hide_nosandbox_warning() -> int:
+    """#0012: suprime o banner "unsupported command-line flag: --no-sandbox".
+
+    Como o #0012 força --no-sandbox sempre, o Chrome exibiria permanentemente o
+    infobar de "bad flags". Removemos kNoSandbox da lista kBadFlags[] em
+    bad_flags_prompt.cc para que o aviso não apareça. Idempotente (marcador)."""
+    if not BAD_FLAGS.is_file():
+        raise CustomizeError(f'não encontrado: {BAD_FLAGS}')
+    text = BAD_FLAGS.read_text(encoding='utf-8')
+    marker = '// HACKER_BROWSER #0012: kNoSandbox fora do aviso'
+    if marker in text:
+        return 0
+    orig = text
+    needle = '    sandbox::policy::switches::kNoSandbox,\n'
+    if needle not in text:
+        raise CustomizeError(
+            'kNoSandbox não encontrado em bad_flags_prompt.cc (layout mudou?)')
+    repl = (
+        f'    {marker} (flag forçada sempre pelo #0012).\n'
+        '    // sandbox::policy::switches::kNoSandbox,\n')
+    text = text.replace(needle, repl, 1)
+    if text != orig:
+        BAD_FLAGS.write_text(text, encoding='utf-8')
+        return 1
+    return 0
+
+
 # -- #0005: ignorar HSTS -----------------------------------------------------
 
 def customize_disable_hsts() -> int:
@@ -1617,6 +1644,7 @@ def main() -> int:
     n_ua = customize_user_agent(ua, ua_suffix)
     n_cert = customize_ignore_cert_errors()
     n_flags = customize_force_flags()
+    n_flags += customize_hide_nosandbox_warning()
     n_hsts = customize_disable_hsts()
     n_ui = customize_hide_tls_ui()
     n_newtab = customize_newtab(brand, version)
