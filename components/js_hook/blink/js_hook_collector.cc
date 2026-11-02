@@ -372,6 +372,59 @@ constexpr char kNativeShim[] = R"JS(
     return id;
   }
 
+  // ---- heurística PEM: chaves de libs JS (JSEncrypt/forge) sem WebCrypto -----
+  // Muitos apps cifram com RSA em JS puro (lib bundlada/minificada) usando uma
+  // chave em PEM. O material da chave passa, visível, pelo atob (decode do PEM)
+  // e/ou pelo setPublicKey da lib. Aqui registramos essa chave na tabela keys.
+  var pemMap = (typeof Map!=='undefined') ? new Map() : null;
+  function pemBody(s){
+    try {
+      return s.replace(/-----BEGIN[^-]*-----/,'').replace(/-----END[^-]*-----/,'')
+              .replace(/[\r\n\t ]/g,'');
+    } catch(e){ return null; }
+  }
+  // classe a partir do OID no DER (base64): rsaEncryption / id-ecPublicKey.
+  function classFromB64(b){
+    if(!b) return null;
+    if(b.indexOf('GCSqGSIb3DQEBAQ')>=0) return 'RSA';      // 1.2.840.113549.1.1.1
+    if(b.indexOf('BgcqhkjOPQ')>=0 || b.indexOf('BggqhkjOPQ')>=0) return 'EC'; // ecPublicKey
+    return null;
+  }
+  function pemInfo(s){
+    var m = /-----BEGIN ([A-Z0-9 ]+?)-----/.exec(s);
+    if(!m) return null;
+    var kind = m[1];
+    var type = /PRIVATE/.test(kind) ? 'private'
+             : (/PUBLIC/.test(kind) ? 'public'
+             : (/CERTIFICATE/.test(kind) ? 'certificate' : null));
+    var cls = /RSA/.test(kind) ? 'RSA'
+            : (/\bEC\b/.test(kind) ? 'EC'
+            : (/CERTIFICATE/.test(kind) ? 'X509' : null));
+    return { kind:kind, key_type:type, key_class:cls };
+  }
+  // registra uma chave em PEM; retorna id estável (dedup por conteúdo do PEM).
+  function regPEM(pem, roleHint){
+    try {
+      if (typeof pem!=='string' || pem.indexOf('-----BEGIN')<0) return 0;
+      var id = pemMap ? pemMap.get(pem) : 0;
+      if (id) return id;
+      var info = pemInfo(pem); if(!info) return 0;
+      id = ++keySeq;
+      if (pemMap) { try { pemMap.set(pem, id); } catch(e){} }
+      if (EXP) {
+        var body = pemBody(pem);
+        var cls = info.key_class || classFromB64(body);
+        send('__hbkey__', {
+          id:id, key_type:(info.key_type||roleHint||null), key_class:cls,
+          algorithm:cls, has_private_key:(info.key_type==='private')?1:0,
+          extractable:1, usages:null, key_size:null, curve:null, hash:null,
+          jwk:null, raw_b64:body
+        });
+      }
+      return id;
+    } catch(e){ return 0; }
+  }
+
   // ---- tabela crypto: uma linha por operação --------------------------------
   function algName(a){ return (typeof a==='string') ? a : (a && a.name) || null; }
   function algIv(a){ if(!a||typeof a==='string') return null; var v=a.iv||a.counter||a.nonce; return v?b64(v):null; }
@@ -488,6 +541,107 @@ constexpr char kNativeShim[] = R"JS(
       wrap(X.prototype, 'setRequestHeader', 'XHR.setRequestHeader');
     }
   } catch(e){}
+
+  // Scan de PEM no retorno do atob: captura a chave (ex.: JSEncrypt/forge que
+  // decodificam o PEM via atob) mesmo quando a lib é bundlada/minificada e não
+  // expõe global. O atob já é reportado pelo wrap acima; aqui só escaneamos.
+  try {
+    var aw = globalThis.atob;
+    if (typeof aw === 'function') {
+      var scan = function(x){
+        var r = aw.apply(this, arguments);
+        try { if (typeof r==='string' && r.indexOf('-----BEGIN')>=0) regPEM(r, null); }
+        catch(e){}
+        return r;
+      };
+      try { scan.toString = function(){ return aw.toString(); }; } catch(e){}
+      globalThis.atob = scan;
+    }
+  } catch(e){}
+
+  // ---- libs JS de cripto (quando expõem global) -----------------------------
+  // emite uma linha na tabela crypto p/ uma operação de lib JS (RSA etc.).
+  function emitCrypto(kid, algorithm, flow, clear, cipher){
+    try {
+      send('__hbcrypto__', {
+        id_handshake: kid||0, algorithm: algorithm||'RSA',
+        init_key: kid?('key#'+kid):'none', iv:null, hashcode:null,
+        flow: flow, key:null,
+        clear_text: (typeof clear==='string')?clear:null, clear_text_b64:null,
+        cipher_data: (typeof cipher==='string')?cipher:null
+      });
+    } catch(e){}
+  }
+  // JSEncrypt: setPublicKey/setPrivateKey(pem) -> chave; encrypt/decrypt/sign/
+  // verify(data) -> operação (encrypt/sign retornam base64; decrypt retorna texto).
+  function hookJSEncrypt(J){
+    try {
+      if (typeof J!=='function' || !J.prototype) return;
+      var P = J.prototype;
+      var jseKey = (typeof WeakMap!=='undefined') ? new WeakMap() : null;
+      function patchSet(name, role){
+        var o = P[name]; if (typeof o!=='function') return;
+        P[name] = function(pem){
+          try { var id = regPEM(pem, role); if (jseKey && id) jseKey.set(this, id); }
+          catch(e){}
+          return o.apply(this, arguments);
+        };
+      }
+      patchSet('setPublicKey','public'); patchSet('setPublicKeyB64','public');
+      patchSet('setPrivateKey','private'); patchSet('setPrivateKeyB64','private');
+      patchSet('setKey', null);
+      function patchOp(name, flow){
+        var o = P[name]; if (typeof o!=='function') return;
+        P[name] = function(data){
+          var r = o.apply(this, arguments);
+          try {
+            var kid = (jseKey && jseKey.get(this)) || 0;
+            if (flow==='dec') emitCrypto(kid,'RSA','dec', r, data);
+            else if (flow==='verify') emitCrypto(kid,'RSA','verify', data,
+                        (r!=null?String(r):null));
+            else emitCrypto(kid,'RSA',flow, data, r);  // enc|sign
+          } catch(e){}
+          return r;
+        };
+      }
+      patchOp('encrypt','enc'); patchOp('decrypt','dec');
+      patchOp('sign','sign'); patchOp('verify','verify');
+    } catch(e){}
+  }
+  // forge: registra chaves lidas de PEM (pki.*FromPem). A cifra do forge é feita
+  // por objetos cipher dinâmicos (sem ponto estável), então só a chave aqui.
+  function hookForge(f){
+    try {
+      var pki = f && f.pki; if (!pki) return;
+      ['publicKeyFromPem','certificateFromPem'].forEach(function(m){
+        var o = pki[m]; if (typeof o==='function')
+          pki[m] = function(pem){ try{ regPEM(pem,'public'); }catch(e){} return o.apply(this, arguments); };
+      });
+      ['privateKeyFromPem','decryptRsaPrivateKey'].forEach(function(m){
+        var o = pki[m]; if (typeof o==='function')
+          pki[m] = function(pem){ try{ regPEM(pem,'private'); }catch(e){} return o.apply(this, arguments); };
+      });
+    } catch(e){}
+  }
+  // observa a 1ª atribuição de um global (lib UMD carregada depois do shim).
+  function watchGlobal(name, cb){
+    try {
+      if (globalThis[name]) { cb(globalThis[name]); return; }
+      var cur;
+      Object.defineProperty(globalThis, name, {
+        configurable:true,
+        get:function(){ return cur; },
+        set:function(v){
+          cur = v;
+          try { cb(v); } catch(e){}
+          try { Object.defineProperty(globalThis, name,
+                  {value:v, writable:true, configurable:true}); } catch(e){}
+        }
+      });
+    } catch(e){}
+  }
+  watchGlobal('JSEncrypt', hookJSEncrypt);
+  watchGlobal('forge', hookForge);
 })();
 )JS";
 
