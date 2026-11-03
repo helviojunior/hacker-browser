@@ -16,9 +16,16 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # Ferramental base. O resto das dependências de build do Chromium é instalado
 # na 1ª execução por src/build/install-build-deps.sh (precisa do checkout).
+#
+# git do PPA git-core: o git 2.34 do Ubuntu 22.04 tem o bug de HTTP/2
+# ("curl 92 ... stream not closed cleanly: INTERNAL_ERROR") que derruba os
+# fetches do gclient; o depot_tools recomenda >= 2.46. O PPA traz o git atual.
 RUN apt-get update && apt-get install -y --no-install-recommends \
+      software-properties-common gnupg ca-certificates \
+    && add-apt-repository -y ppa:git-core/ppa \
+    && apt-get update && apt-get install -y --no-install-recommends \
       git curl wget python3 python3-pip python-is-python3 \
-      lsb-release sudo xz-utils zip unzip file ca-certificates \
+      lsb-release sudo xz-utils zip unzip file \
       pkg-config build-essential tzdata locales \
     && pip3 install --no-cache-dir "Pillow>=10" \
     && locale-gen en_US.UTF-8 \

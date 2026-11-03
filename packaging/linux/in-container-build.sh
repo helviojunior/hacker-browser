@@ -12,6 +12,14 @@ CPU=${1:-x64}
 VER=$(cat /repo/CHROMIUM_VERSION)
 export PYTHONDONTWRITEBYTECODE=1
 
+# Robustez de rede nos fetches do git/gclient (servidor googlesource pode
+# cortar conexões): força HTTP/1.1 (evita o bug de HTTP/2 do git), buffers
+# maiores e silencia o aviso de versão do git.
+export GCLIENT_SUPPRESS_GIT_VERSION_WARNING=1
+git config --global http.version HTTP/1.1
+git config --global http.postBuffer 1048576000
+git config --global fetch.retry 5
+
 echo "==> [linux-$CPU] Chromium $VER | checkout em /work (bind-mount ./linux_build)"
 
 # 1) depot_tools (persistido em /work). Clone COMPLETO (não raso): o
@@ -47,14 +55,22 @@ if [ ! -f /work/src/BUILD.gn ]; then
     fetch --nohooks --no-history chromium
 fi
 
-# 3) fixa na tag do projeto + sincroniza as deps
+# 3) fixa na tag do projeto + sincroniza as deps.
+#    Busca SÓ a tag, rasa (--depth=1): num checkout --no-history, um
+#    `git fetch --tags` baixaria o histórico/tags inteiros e estoura a conexão.
+#    Com retry, porque o googlesource às vezes derruba a conexão no meio.
 cd /work/src
-echo "==> checkout tags/$VER"
-git fetch origin "tag" "$VER" --no-tags 2>/dev/null || git fetch --tags origin
+echo "==> checkout tags/$VER (fetch raso só da tag, com retry)"
+n=0
+until git fetch --depth=1 origin "refs/tags/$VER:refs/tags/$VER"; do
+    n=$((n + 1))
+    [ "$n" -ge 6 ] && { echo "ERRO: falha ao buscar a tag $VER após $n tentativas" >&2; exit 1; }
+    echo "   ...retry do fetch da tag ($n); aguardando ${n}0s"; sleep "${n}0"
+done
 git checkout -f "tags/$VER"
 cd /work
-echo "==> gclient sync (deps do checkout)"
-gclient sync -D --with_branch_heads --with_tags
+echo "==> gclient sync (deps do checkout, raso)"
+gclient sync -D --with_branch_heads --with_tags --no-history
 
 # 4) dependências de build do Chromium (apt) — uma única vez
 if [ ! -f /work/.deps_installed ]; then
