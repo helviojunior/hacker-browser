@@ -10,7 +10,6 @@ FROM ubuntu:22.04
 
 ENV DEBIAN_FRONTEND=noninteractive \
     TZ=UTC \
-    DEPOT_TOOLS_UPDATE=0 \
     PYTHONDONTWRITEBYTECODE=1 \
     LANG=en_US.UTF-8 \
     LC_ALL=en_US.UTF-8

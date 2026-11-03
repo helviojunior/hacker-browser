@@ -10,25 +10,41 @@ set -eu
 
 CPU=${1:-x64}
 VER=$(cat /repo/CHROMIUM_VERSION)
-export DEPOT_TOOLS_UPDATE=0 PYTHONDONTWRITEBYTECODE=1
+export PYTHONDONTWRITEBYTECODE=1
 
 echo "==> [linux-$CPU] Chromium $VER | checkout em /work (bind-mount ./linux_build)"
 
-# 1) depot_tools (persistido em /work)
+# 1) depot_tools (persistido em /work). Clone COMPLETO (não raso): o
+#    update_depot_tools/bootstrap faz rebase e precisa do histórico.
 if [ ! -d /work/.depot_tools/.git ]; then
     echo "==> clonando depot_tools"
-    git clone --depth 1 \
+    git clone \
         https://chromium.googlesource.com/chromium/tools/depot_tools.git \
         /work/.depot_tools
 fi
 export PATH="/work/.depot_tools:$PATH"
 
+# 1b) Bootstrap do depot_tools na 1ª vez: baixa o Python+cipd empacotado
+#     (vpython). Sem isso, `fetch` aborta com
+#     "python3_bin_reldir.txt not found. need to initialize depot_tools".
+#     Precisa de DEPOT_TOOLS_UPDATE habilitado (o default); só depois travamos.
+if [ ! -f /work/.depot_tools/python3_bin_reldir.txt ]; then
+    echo "==> bootstrap do depot_tools (Python/cipd empacotado; 1ª vez)"
+    update_depot_tools || gclient --version >/dev/null 2>&1 || true
+fi
+# Daqui em diante, não deixe o depot_tools se auto-atualizar no meio do build.
+export DEPOT_TOOLS_UPDATE=0
+
 # 2) fetch do fonte (persistido). Cria /work/.gclient e /work/src. Só na 1ª vez;
 #    é o passo mais demorado/pesado (download de dezenas de GB).
+#    --no-history: clone RASO (sem histórico do .git). O .git completo do
+#    Chromium passa de 65 GB; o raso fica em poucos GB. Suficiente para compilar
+#    uma tag fixa e essencial para caber em disco (um checkout+build completo
+#    não cabe em ~150 GB junto do swap). Vazio p/ histórico total.
 if [ ! -f /work/src/BUILD.gn ]; then
-    echo "==> fetch chromium (1ª vez; demora bastante)"
+    echo "==> fetch chromium RASO (--no-history; 1ª vez; demora bastante)"
     cd /work
-    fetch --nohooks chromium
+    fetch --nohooks --no-history chromium
 fi
 
 # 3) fixa na tag do projeto + sincroniza as deps
