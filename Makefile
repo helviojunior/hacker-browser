@@ -67,7 +67,7 @@ OTHER_HINT  := Linux e macOS precisam ser compilados nos próprios hosts.
 endif
 
 .PHONY: help default bootstrap sync check-src customize pydeps all local \
-        linux-x64 linux-arm64 win-x64 win-arm64 mac-x64 mac-arm64 \
+        linux-x64 linux-arm64 linux-docker win-x64 win-arm64 mac-x64 mac-arm64 \
         dmg-builder preview-dmg clean clean-out distclean
 
 default: help
@@ -147,6 +147,9 @@ linux-x64: check-src	## Linux x64 (.tar.gz)
 linux-arm64: check-src	## Linux arm64 (.tar.gz; cross a partir de um host x64)
 	sh packaging/build.sh linux arm64
 	sh packaging/linux/package.sh arm64
+
+linux-docker:		## Linux x64 (.tar.gz) via Docker neste host (cache em ./linux_build)
+	sh packaging/linux/docker-build.sh x64
 
 win-x64: check-src	## Windows x64 (.zip + setup)
 	sh packaging/build.sh win x64

@@ -163,6 +163,30 @@ make linux-arm64         # cross a partir de um host x64
 
 Artefatos em `./dist/<pkg>-<versao>-linux-<cpu>.tar.gz`.
 
+### Linux via Docker (a partir de OUTRO SO, ex.: macOS)
+
+Sem um host Linux à mão, dá para compilar o alvo Linux **num container Docker**
+neste próprio host (Mac/Windows). Comando único:
+
+```sh
+./packaging/linux/docker-build.sh x64      # ou:  make linux-docker
+```
+
+- O checkout do Chromium, o `depot_tools` e a saída de build ficam em
+  **`./linux_build`** (bind-mount **persistente** → `/work` no container), então
+  re-execuções são **incrementais** e ocupam o disco do **host** (não a VM do
+  Docker). O artefato sai em `./dist`.
+- A **1ª execução** baixa dezenas de GB e compila por **horas**. Rode com log:
+  `./packaging/linux/docker-build.sh x64 2>&1 | tee linux_build/build.log`.
+- `FAST=1 ./packaging/linux/docker-build.sh` usa component build (DEV, link
+  rápido). `IMAGE=...`/`PKG_NAME=...`/`GN_ARGS=...` são repassados ao build.
+- Dê **RAM suficiente** ao Docker Desktop (≥ 16 GB; o link final do `chrome`
+  com component off é pesado) — Settings → Resources.
+- Peças: [`Dockerfile`](packaging/linux/Dockerfile) (imagem builder enxuta),
+  [`docker-build.sh`](packaging/linux/docker-build.sh) (orquestra no host) e
+  [`in-container-build.sh`](packaging/linux/in-container-build.sh) (checkout +
+  `customize.py` + `build.sh` + `package.sh`, dentro do container).
+
 ---
 
 ## Windows (`.zip` + `mini_installer`)

@@ -81,6 +81,8 @@ $RECYCLE.BIN/
 /dist/*
 !/dist/.gitkeep
 /out/
+# Cache/checkout do build Linux via Docker (bind-mount persistente)
+/linux_build/
 # Gerados (prévias, arte temporária)
 /.cache/
 
